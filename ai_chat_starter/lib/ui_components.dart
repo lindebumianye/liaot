@@ -21,12 +21,16 @@ class SidebarItem {
 class OutlineListItem extends StatelessWidget {
   final Outline outline;
   final VoidCallback? onTap;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
   final bool isSelected;
 
   const OutlineListItem({
     super.key,
     required this.outline,
     this.onTap,
+    this.onEdit,
+    this.onDelete,
     this.isSelected = false,
   });
 
@@ -68,7 +72,8 @@ class OutlineListItem extends StatelessWidget {
       ),
       trailing: PopupMenuButton<String>(
         onSelected: (value) {
-          // TODO: 实现右键菜单
+          if (value == 'edit') onEdit?.call();
+          if (value == 'delete') onDelete?.call();
         },
         itemBuilder: (context) => [
           const PopupMenuItem(
@@ -115,12 +120,16 @@ class OutlineListItem extends StatelessWidget {
 class ChapterListItem extends StatelessWidget {
   final ChapterContent content;
   final VoidCallback? onTap;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
   final bool isSelected;
 
   const ChapterListItem({
     super.key,
     required this.content,
     this.onTap,
+    this.onEdit,
+    this.onDelete,
     this.isSelected = false,
   });
 
@@ -171,7 +180,10 @@ class ChapterListItem extends StatelessWidget {
           ],
         ),
         trailing: PopupMenuButton<String>(
-          onSelected: (value) {},
+          onSelected: (value) {
+            if (value == 'edit') onEdit?.call();
+            if (value == 'delete') onDelete?.call();
+          },
           itemBuilder: (context) => [
             const PopupMenuItem(
               value: 'edit',
@@ -218,7 +230,6 @@ class _OutlineEditorState extends State<OutlineEditor> {
   final _titleController = TextEditingController();
   final _sectionsController = TextEditingController();
   int _totalWordCount = 2000;
-  List<String> _aiSuggestions = [];
 
   @override
   void initState() {

@@ -20,34 +20,32 @@ class _ChapterPageState extends State<ChapterPage> {
     super.initState();
     _loadContents();
   }
-  
-  @override
-  void dispose() {
-    _store.dispose();
-    super.dispose();
-  }
-  
+
   Future<void> _loadContents() async {
     await _store.refresh();
+    if (!mounted) return;
     setState(() {
       _filteredContents = _store.contents;
+      _applySearch();
     });
+  }
+
+  /// 按当前搜索词过滤（不改 state，供 _loadContents / 搜索框复用）
+  void _applySearch() {
+    if (_searchText.isEmpty) {
+      _filteredContents = _store.contents;
+      return;
+    }
+    final lowerText = _searchText.toLowerCase();
+    _filteredContents = _store.contents.where((content) {
+      return content.title.toLowerCase().contains(lowerText) ||
+          content.sectionTitle.toLowerCase().contains(lowerText);
+    }).toList();
   }
   
   void _filterContents() {
-    if (_searchText.isEmpty) {
-      setState(() {
-        _filteredContents = _store.contents;
-      });
-      return;
-    }
-    
-    final lowerText = _searchText.toLowerCase();
     setState(() {
-      _filteredContents = _store.contents.where((content) {
-        return content.title.toLowerCase().contains(lowerText) ||
-               content.sectionTitle.toLowerCase().contains(lowerText);
-      }).toList();
+      _applySearch();
     });
   }
 
@@ -71,8 +69,12 @@ class _ChapterPageState extends State<ChapterPage> {
     );
     
     if (confirmed == true) {
+      // deleteCurrentContent 依赖 currentContent，先选中目标章节
+      _store.selectContent(content);
       await _store.deleteCurrentContent();
+      if (!mounted) return;
       await _loadContents();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('章节已删除'), backgroundColor: Colors.red),
       );
@@ -160,15 +162,9 @@ class _ChapterPageState extends State<ChapterPage> {
         
         return ChapterListItem(
           content: content,
-          onTap: () {
-            Navigator.pop(context);
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => ChapterEditorPage(content: content),
-              ),
-            );
-          },
+          onTap: () => _openEditor(content),
+          onEdit: () => _openEditor(content),
+          onDelete: () => _deleteContent(content),
         );
       },
     );
@@ -252,17 +248,30 @@ class _ChapterPageState extends State<ChapterPage> {
   }
   
   Future<void> _createChapter(String sectionTitle) async {
-    final content = await _store.createContent(
+    await _store.createContent(
       sectionTitle: sectionTitle,
       targetWordCount: 500,
     );
-    
+    if (!mounted) return;
+    await _loadContents();
+    if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('章节已创建：$sectionTitle'),
         backgroundColor: Colors.green,
       ),
     );
+  }
+
+  Future<void> _openEditor(ChapterContent content) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ChapterEditorPage(content: content),
+      ),
+    );
+    if (mounted) _loadContents();
   }
 }
 
@@ -303,15 +312,11 @@ class _ChapterEditorPageState extends State<ChapterEditorPage> {
     if (text.isEmpty) return 0;
     return text.length;
   }
-  
-  void _updateTargetWordCount() {
-    setState(() {
-      _targetWordCount = _calculateWordCount(_contentController.text);
-    });
-  }
-  
+
   Future<void> _save() async {
+    // 共享 WritingStore 单例，并先选中当前章节；否则 updateCurrentContent 会因 currentContent 为空直接返回
     final writingStore = WritingStore();
+    writingStore.selectContent(widget.content);
     await writingStore.updateCurrentContent(
       title: _sectionTitleController.text.trim(),
       sectionTitle: widget.content.sectionTitle,
@@ -319,32 +324,30 @@ class _ChapterEditorPageState extends State<ChapterEditorPage> {
       targetWordCount: _targetWordCount,
       status: widget.content.status,
     );
-    
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('已保存 ${_calculateWordCount(_contentController.text)} 字'),
-        backgroundColor: Colors.green,
-      ),
-    );
-    
-    // 保存为 TXT 文件
+    if (!mounted) return;
+
+    final wordCount = _calculateWordCount(_contentController.text);
+
+    // 导出 TXT（真正写盘）
     try {
       final result = await writingStore.saveAsTxt();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已保存到：${result['fullPath']}'),
-          backgroundColor: Colors.blue,
+          content: Text('已保存 $wordCount 字，TXT：${result['fullPath']}'),
+          backgroundColor: Colors.green,
         ),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('保存失败：$e'),
-          backgroundColor: Colors.red,
+          content: Text('已保存到章节列表（$wordCount 字），但 TXT 导出失败：$e'),
+          backgroundColor: Colors.orange,
         ),
       );
     }
-    
+
     Navigator.pop(context);
   }
   

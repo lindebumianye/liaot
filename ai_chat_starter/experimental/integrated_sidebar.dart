@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'work.dart';
-import 'work_selector.dart';
-import 'outline_page.dart';
-import 'chapter_page.dart';
-import 'work_store.dart';
-import 'ui_components.dart';
+import 'package:ai_chat_starter/work.dart';
+import 'package:ai_chat_starter/work_selector.dart';
+import 'package:ai_chat_starter/outline_page.dart';
+import 'package:ai_chat_starter/chapter_page.dart';
+import 'package:ai_chat_starter/work_store.dart';
+import 'package:ai_chat_starter/ui_components.dart';
 
 /// 集成作品选择器的侧边栏
 class IntegratedSidebar extends StatefulWidget {

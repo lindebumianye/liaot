@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
+import 'dart:io';
 
 /// 大纲章节数据结构
 class OutlineSection {
@@ -180,8 +181,14 @@ class Outline {
   }
 }
 
-/// OutlineStore - 大纲状态管理
+/// OutlineStore - 大纲状态管理（全局单例：所有页面共享同一份数据）
 class OutlineStore extends ChangeNotifier {
+  static final OutlineStore _instance = OutlineStore._();
+  factory OutlineStore() => _instance;
+  OutlineStore._() {
+    _loadOutlines();
+  }
+
   final List<Outline> _outlines = [];
   Outline? _currentOutline;
   bool _isLoading = true;
@@ -189,10 +196,6 @@ class OutlineStore extends ChangeNotifier {
   List<Outline> get outlines => List.unmodifiable(_outlines);
   Outline? get currentOutline => _currentOutline;
   bool get isLoading => _isLoading;
-
-  OutlineStore() {
-    _loadOutlines();
-  }
 
   /// 加载所有大纲
   Future<void> _loadOutlines() async {
@@ -284,13 +287,18 @@ class OutlineStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 按 id 删除大纲（不依赖先选中，列表页删除用这个）
+  Future<void> deleteOutlineById(String id) async {
+    await Outline.delete(id);
+    _outlines.removeWhere((o) => o.id == id);
+    if (_currentOutline?.id == id) _currentOutline = null;
+    notifyListeners();
+  }
+
   /// 删除当前大纲
   Future<void> deleteCurrentOutline() async {
     if (_currentOutline == null) return;
-    
-    await Outline.delete(_currentOutline!.id);
-    _currentOutline = null;
-    notifyListeners();
+    await deleteOutlineById(_currentOutline!.id);
   }
 
   /// 选择大纲
@@ -373,16 +381,19 @@ class OutlineStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 保存大纲为 TXT 文件
+  /// 保存大纲为 TXT 文件（真正写盘，返回完整路径）
   Future<String> saveAsTxt() async {
     if (_currentOutline == null) {
       throw Exception('没有选中的大纲');
     }
 
     final outline = _currentOutline!;
+    final safeTitle = outline.title
+        .trim()
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     final timestamp = DateTime.now().toString().replaceAll(':', '-');
-    final fileName = '${outline.title}_${timestamp}.txt';
-    
+    final fileName = '${safeTitle.isEmpty ? '未命名大纲' : safeTitle}_$timestamp.txt';
+
     // 构建文件内容
     final content = '''
 # 大纲文件：$fileName
@@ -411,6 +422,17 @@ ${section.aiSuggestions.isNotEmpty ? '- AI 建议：${section.aiSuggestions.join
 生成时间：${DateTime.now().toString().replaceAll('T', ' ').replaceAll('Z', '')}
 ''';
 
-    return fileName;
+    // 写到 文档/写作/大纲/（目录不存在自动创建）
+    final home = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        Directory.current.path;
+    final sep = Platform.pathSeparator;
+    final dir = Directory('$home${sep}Documents${sep}写作${sep}大纲$sep');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final file = File('${dir.path}$fileName');
+    await file.writeAsString(content, flush: true);
+    return file.path;
   }
 }

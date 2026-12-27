@@ -23,30 +23,17 @@ class _OutlinePageState extends State<OutlinePage> {
   final WorkStore _workStore = WorkStore();
   List<Outline> _filteredOutlines = [];
   String _searchText = '';
-  Outline? _currentWorkOutline;
   
   @override
   void initState() {
     super.initState();
     _loadOutlines();
   }
-  
-  @override
-  void dispose() {
-    _workStore.dispose();
-    _store.dispose();
-    super.dispose();
-  }
-  
+
   Future<void> _loadOutlines() async {
     await _workStore.init();
     await _store.refresh();
-    
-    // 加载当前作品的大纲
-    if (widget.work != null && widget.work!.outline != null) {
-      _currentWorkOutline = widget.work!.outline;
-    }
-    
+    if (!mounted) return;
     setState(() {
       _filteredOutlines = _store.outlines;
     });
@@ -90,8 +77,10 @@ class _OutlinePageState extends State<OutlinePage> {
     );
     
     if (confirmed == true) {
-      await _store.deleteCurrentOutline();
+      await _store.deleteOutlineById(outline.id);
+      if (!mounted) return;
       await _loadOutlines();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('大纲已删除'), backgroundColor: Colors.red),
       );
@@ -106,13 +95,14 @@ class _OutlinePageState extends State<OutlinePage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.add),
-            onPressed: () {
-              Navigator.push(
+            onPressed: () async {
+              await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (context) => OutlineEditorPage(),
+                  builder: (context) => const OutlineEditorPage(),
                 ),
               );
+              if (mounted) _loadOutlines();
             },
             tooltip: '新建大纲',
           ),
@@ -166,13 +156,14 @@ class _OutlinePageState extends State<OutlinePage> {
           ),
           const SizedBox(height: 8),
           TextButton(
-            onPressed: () {
-              Navigator.push(
+            onPressed: () async {
+              await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (context) => OutlineEditorPage(),
+                  builder: (context) => const OutlineEditorPage(),
                 ),
               );
+              if (mounted) _loadOutlines();
             },
             child: const Text('创建第一个大纲'),
           ),
@@ -189,15 +180,25 @@ class _OutlinePageState extends State<OutlinePage> {
         
         return OutlineListItem(
           outline: outline,
-          onTap: () {
-            Navigator.pop(context);
-            Navigator.push(
+          onTap: () async {
+            await Navigator.push(
               context,
               MaterialPageRoute(
                 builder: (context) => OutlineDetailPage(outline: outline),
               ),
             );
+            if (mounted) _loadOutlines();
           },
+          onEdit: () async {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => OutlineEditorPage(outline: outline),
+              ),
+            );
+            if (mounted) _loadOutlines();
+          },
+          onDelete: () => _deleteOutline(outline),
         );
       },
     );
@@ -221,20 +222,11 @@ class OutlineDetailPage extends StatefulWidget {
 
 class _OutlineDetailPageState extends State<OutlineDetailPage> {
   final OutlineStore _store = OutlineStore();
-  Outline? _currentOutline;
-  final WorkStore _workStore = WorkStore();
 
   @override
   void initState() {
     super.initState();
     _store.setCurrentOutline(widget.outline);
-  }
-
-  @override
-  void dispose() {
-    _workStore.dispose();
-    _store.dispose();
-    super.dispose();
   }
 
   Future<void> _saveOutline() async {
@@ -249,16 +241,18 @@ class _OutlineDetailPageState extends State<OutlineDetailPage> {
       const SnackBar(content: Text('大纲已更新'), backgroundColor: Colors.green),
     );
     
-    // 保存为 TXT 文件
+    // 保存为 TXT 文件（真正写盘）
     try {
-      final fileName = await _store.saveAsTxt();
+      final filePath = await _store.saveAsTxt();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('大纲已保存为：$fileName'),
+          content: Text('大纲已保存为：$filePath'),
           backgroundColor: Colors.blue,
         ),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('保存失败：$e'),
@@ -288,12 +282,12 @@ class _OutlineDetailPageState extends State<OutlineDetailPage> {
     );
     
     if (confirmed == true) {
-      await _store.deleteCurrentOutline();
-      Navigator.pop(context);
-      Navigator.pop(context);
+      await _store.deleteOutlineById(widget.outline.id);
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('大纲已删除'), backgroundColor: Colors.red),
       );
+      Navigator.pop(context);
     }
   }
 

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'work.dart';
-import 'work_store.dart';
-import 'ui_components.dart';
+import 'package:ai_chat_starter/work.dart';
+import 'package:ai_chat_starter/work_store.dart';
+import 'package:ai_chat_starter/ui_components.dart';
 
 /// 作品选择器组件
 class WorkSelector extends StatefulWidget {
@@ -27,14 +27,9 @@ class _WorkSelectorState extends State<WorkSelector> {
     _loadWorks();
   }
   
-  @override
-  void dispose() {
-    _store.dispose();
-    super.dispose();
-  }
-  
   Future<void> _loadWorks() async {
     await _store.init();
+    if (!mounted) return;
     setState(() {
       _works = _store.works;
       _currentWork = _store.currentWork;

@@ -136,6 +136,9 @@ class ChatStore {
 
   static String _shortTitle(String text) {
     final oneLine = text.replaceAll(RegExp(r'\s+'), ' ');
-    return oneLine.length <= 14 ? oneLine : '${oneLine.substring(0, 14)}…';
+    // 按 Unicode 码点截断，避免把 emoji / 代理对截成半个字符
+    final runes = oneLine.runes.toList();
+    if (runes.length <= 14) return oneLine;
+    return '${String.fromCharCodes(runes.take(14))}…';
   }
 }

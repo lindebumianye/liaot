@@ -1,14 +1,17 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import 'outline_store.dart';
-import 'writing_store.dart' as writing_module;
 import 'work.dart' as work_module;
 
-/// 作品存储服务
+/// 作品存储服务（全局单例：所有页面共享同一份内存缓存与写盘逻辑）
 class WorkStore {
   static const String _workKey = 'works';
   static const String _currentWorkKey = 'current_work';
-  
+
+  static final WorkStore _instance = WorkStore._();
+  factory WorkStore() => _instance;
+  WorkStore._();
+
   final List<work_module.Work> _works = [];
   work_module.Work? _currentWork;
 
@@ -18,33 +21,43 @@ class WorkStore {
   /// 获取所有作品
   List<work_module.Work> get works => List.unmodifiable(_works);
 
-  /// 初始化
+  /// 初始化（从 SharedPreferences 重新加载，可重复调用）
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final worksJson = prefs.getStringList(_workKey) ?? [];
-    
+
     _works.clear();
 
     for (var json in worksJson) {
       _works.add(work_module.Work.fromJson(json));
     }
-    
-    // 加载当前作品
-    final currentWorkId = prefs.getString(_currentWorkKey);
-    if (currentWorkId != null) {
-      _currentWork = _works.firstWhere(
-        (work) => work.id == currentWorkId,
-        orElse: () => work_module.Work.empty(),
-      );
+
+    // 加载当前作品：新格式存 id，兼容旧格式（整段作品 JSON 字符串）
+    var currentWorkId = prefs.getString(_currentWorkKey);
+    if (currentWorkId != null && currentWorkId.trimLeft().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(currentWorkId);
+        if (decoded is Map && decoded['id'] is String) {
+          currentWorkId = decoded['id'] as String;
+        }
+      } catch (_) {
+        // 无效旧数据，忽略
+      }
+    }
+    _currentWork = null;
+    if (currentWorkId != null && currentWorkId.isNotEmpty) {
+      final idx = _works.indexWhere((work) => work.id == currentWorkId);
+      if (idx >= 0) _currentWork = _works[idx];
     }
   }
 
-  /// 保存当前作品
+  /// 保存当前作品（只存 id，避免整份 JSON 与读取端不匹配）
   Future<void> _saveCurrentWork() async {
+    final prefs = await SharedPreferences.getInstance();
     if (_currentWork != null) {
-      final prefs = await SharedPreferences.getInstance();
-      final json = _currentWork!.toJson();
-      await prefs.setString(_currentWorkKey, jsonEncode(json));
+      await prefs.setString(_currentWorkKey, _currentWork!.id);
+    } else {
+      await prefs.remove(_currentWorkKey);
     }
   }
 
@@ -82,11 +95,11 @@ class WorkStore {
     );
     
     _works.add(work);
-    await _saveWorks();
-    
-    // 设置为当前作品
+
+    // 先设为当前作品再落盘，否则 current_work 存不到新作品
     _currentWork = work;
-    
+    await _saveWorks();
+
     return work;
   }
 
@@ -153,22 +166,6 @@ class WorkStore {
     await _saveCurrentWork();
   }
 
-  /// 创建空作品
-  work_module.Work empty() {
-    return work_module.Work(
-      id: '',
-      title: '',
-      type: '',
-      status: '',
-      createdAt: DateTime.now(),
-      settings: work_module.WorkSettings.empty(),
-      statistics: work_module.WorkStatistics.empty(),
-    );
-  }
-
-  /// 释放资源
-  void dispose() {
-    _works.clear();
-    _currentWork = null;
-  }
+  /// 释放资源：本类是全局单例，页面销毁时不得清空共享缓存，保留为空操作
+  void dispose() {}
 }

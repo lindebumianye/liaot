@@ -99,8 +99,13 @@ class _AppShellState extends State<AppShell> {
   // ---------- 开发者模式 ----------
 
   void _onNavTap(int i) {
-    if (_devMode && i == 6) {
-      // 离开开发者模式：取消，草稿作废
+    if (i == 6 && !_devMode) {
+      // 进入开发者模式：以当前生效配置为草稿开始编辑（取消可回滚）
+      _draft = _cfg.copy();
+      _devMode = true;
+      _selectedKey = null;
+    } else if (_devMode) {
+      // 已在编辑态：再点「开发者模式」或切走其它页面都取消本次编辑，草稿作废
       _devMode = false;
       _draft = _cfg.copy();
       _selectedKey = null;
@@ -289,12 +294,29 @@ class _AppShellState extends State<AppShell> {
           break;
         case 'goto_page':
           final p = (strParam(c, 'page') ?? '').toLowerCase();
-          final names = {'chat': '聊天', 'providers': '接入点', 'help': '使用帮助', 'dev': '开发者模式'};
+          final names = {
+            'chat': '聊天',
+            'providers': '接入点',
+            'works': '作品',
+            'outlines': '大纲',
+            'chapters': '章节',
+            'help': '使用帮助',
+            'dev': '开发者模式',
+          };
           if (!names.containsKey(p)) {
             results.add('✗ 未知页面：$p');
             break;
           }
-          _onNavTap(switch (p) {'providers' => 1, 'help' => 2, 'dev' => 3, _ => 0});
+          // 与 IndexedStack 子项顺序一一对应：0 聊天 / 1 接入点 / 2 作品 / 3 大纲 / 4 章节 / 5 使用帮助 / 6 开发者模式
+          _onNavTap(switch (p) {
+            'providers' => 1,
+            'works' => 2,
+            'outlines' => 3,
+            'chapters' => 4,
+            'help' => 5,
+            'dev' => 6,
+            _ => 0,
+          });
           results.add('✓ 已切换到「${names[p]}」');
           break;
         case 'toggle_dev_mode':
@@ -302,7 +324,7 @@ class _AppShellState extends State<AppShell> {
             _onDevCancel();
             results.add('✓ 已退出开发者模式');
           } else {
-            _onNavTap(3);
+            _onNavTap(6);
             results.add('✓ 已进入开发者模式');
           }
           break;
@@ -994,7 +1016,7 @@ class HelpPage extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: const [
             _Hint('手机 + 桌面', '同一套 Flutter 代码覆盖 Android / iOS / Windows / macOS / Linux。布局规则在所有平台一致：展开侧栏占屏幕一半，另一半是会话界面；手机窄屏默认收起，桌面宽屏默认展开。'),
-            _Hint('开发者模式', '侧栏第四项「开发者模式」进入编辑：拖拽分隔线调占比、滑块调按钮与文字尺寸、点侧栏元素或下拉选元素后调 X/Y 偏移、逐条编辑显示文字。左侧栏就是实时预览。点「保存并生效」立即应用，「取消」或切走页面即回滚，「恢复默认」只改草稿，需再点保存。'),
+            _Hint('开发者模式', '侧栏最后一项（第 7 项）「开发者模式」进入编辑：拖拽分隔线调占比、滑块调按钮与文字尺寸、点侧栏元素或下拉选元素后调 X/Y 偏移、逐条编辑显示文字。左侧栏就是实时预览。点「保存并生效」立即应用，「取消」或切走页面即回滚，「恢复默认」只改草稿，需再点保存。'),
             _Hint('侧栏怎么分', '展开后侧栏左右对半：左边是切页按钮，右边是会话标题按钮，点一下即切换会话。两栏行高一致、顶部对齐，但各自独立滚动——滑动会话列表时切页按钮不会跟着动。'),
             _Hint('收起态', '收起后只剩一列小正方形按钮：上方切页方块，下方每个会话一个编号方块，直接点就能快速切换，不用展开。长按会话方块可重命名或删除。'),
             _Hint('会话管理', '右侧栏顶部「+」新建会话；会话标题默认取第一条消息的前 14 字，过长单行省略、悬停或长按看全称；长按可重命名、删除。切换会话不丢聊天记录，消息存在本机。'),

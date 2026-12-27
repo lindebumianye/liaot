@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
+import 'dart:io';
 
 /// 章节内容数据结构
 class ChapterContent {
@@ -90,14 +91,28 @@ class ChapterContent {
   }
 }
 
-/// WritingStore - 写作状态管理
+/// WritingStore - 写作状态管理（全局单例：所有页面共享同一份数据）
 class WritingStore extends ChangeNotifier {
+  static final WritingStore _instance = WritingStore._();
+  factory WritingStore() => _instance;
+  WritingStore._() {
+    _loadData();
+  }
+
+  static String _fallbackSavePath() {
+    final home = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        Directory.current.path;
+    final sep = Platform.pathSeparator;
+    return '$home${sep}Documents${sep}写作$sep';
+  }
+
   final List<ChapterContent> _contents = [];
   ChapterContent? _currentContent;
   bool _isLoading = true;
 
-  /// 保存路径配置
-  String _defaultSavePath = 'D:/文档/写作/';
+  /// 保存路径配置（默认可移植：我的文档/写作/，可在设置里改为任意目录）
+  String _defaultSavePath = _fallbackSavePath();
   String _fileFormat = '.txt';
 
   List<ChapterContent> get contents => List.unmodifiable(_contents);
@@ -106,10 +121,6 @@ class WritingStore extends ChangeNotifier {
 
   String get defaultSavePath => _defaultSavePath;
   String get fileFormat => _fileFormat;
-
-  WritingStore() {
-    _loadData();
-  }
 
   /// 加载所有数据
   Future<void> _loadData() async {
@@ -144,7 +155,10 @@ class WritingStore extends ChangeNotifier {
   /// 加载配置
   Future<void> _loadConfig() async {
     final prefs = await SharedPreferences.getInstance();
-    _defaultSavePath = prefs.getString('default_save_path') ?? 'D:/文档/写作/';
+    final savedPath = prefs.getString('default_save_path');
+    _defaultSavePath = (savedPath == null || savedPath.trim().isEmpty)
+        ? _fallbackSavePath()
+        : savedPath;
     _fileFormat = prefs.getString('file_format') ?? '.txt';
     notifyListeners();
   }
@@ -296,14 +310,14 @@ class WritingStore extends ChangeNotifier {
     return _currentContent?.status == 'completed';
   }
 
-  /// 保存内容为 TXT 文件
+  /// 保存内容为 TXT 文件（真正写盘，返回完整路径）
   Future<Map<String, dynamic>> saveAsTxt() async {
     if (_currentContent == null) {
       throw Exception('没有选中的内容');
     }
 
     final content = _currentContent!;
-    
+
     // 生成文件内容
     final fileContent = '''
 # ${content.title}
@@ -318,16 +332,28 @@ ${content.content}
 生成时间：${content.updatedAt != null ? content.updatedAt!.toString().replaceAll('T', ' ').replaceAll('Z', '') : ''}
 ''';
 
-    // 构建保存路径
-    final savePath = content.savePath ?? _defaultSavePath;
-    
-    // 确保目录存在（这里只是返回路径，实际创建需要文件操作）
-    final fullPath = '$savePath${content.fileName ?? ''}_$content.id${content.fileType}';
-    
+    // 构建保存路径（目录不存在自动创建）
+    var savePath = (content.savePath ?? _defaultSavePath).trim();
+    if (savePath.isEmpty) savePath = _defaultSavePath;
+    final dir = Directory(savePath);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final sep = Platform.pathSeparator;
+    final dirPath =
+        savePath.endsWith('/') || savePath.endsWith('\\') ? savePath : '$savePath$sep';
+
+    // 文件名去掉 Windows 非法字符
+    final rawName = (content.fileName ?? content.title).trim();
+    final safeName = rawName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final fileName = '${safeName.isEmpty ? '章节内容' : safeName}_${content.id}${content.fileType ?? _fileFormat}';
+    final file = File('$dirPath$fileName');
+    await file.writeAsString(fileContent, flush: true);
+
     return {
-      'fullPath': fullPath,
-      'fileName': content.fileName ?? '章节内容',
-      'savePath': savePath,
+      'fullPath': file.path,
+      'fileName': fileName,
+      'savePath': dirPath,
       'fileType': content.fileType,
       'wordCount': content.wordCount,
     };

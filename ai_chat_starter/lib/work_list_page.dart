@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'work.dart';
 import 'work_store.dart';
-import 'ui_components.dart';
 import 'work_list_item.dart';
 
 /// 作品列表页面
@@ -16,6 +15,7 @@ class _WorkListPageState extends State<WorkListPage> {
   final WorkStore _store = WorkStore();
   List<Work> _works = [];
   String _filterType = 'all';  // all, draft, in_progress, completed
+  WorkType _selectedType = WorkType.novel; // 新建作品弹窗里选中的类型
   
   @override
   void initState() {
@@ -23,17 +23,11 @@ class _WorkListPageState extends State<WorkListPage> {
     _loadWorks();
   }
   
-  @override
-  void dispose() {
-    _store.dispose();
-    super.dispose();
-  }
-  
   Future<void> _loadWorks() async {
     await _store.init();
-    setState(() {
-      _works = _store.works;
-    });
+    if (!mounted) return;
+    _works = _store.works;
+    _filterWorks();
   }
   
   void _filterWorks() {
@@ -100,80 +94,83 @@ class _WorkListPageState extends State<WorkListPage> {
   }
   
   void _showNewWorkDialog(TextEditingController titleController) {
+    _selectedType = WorkType.novel;
     showDialog(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('新建作品'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: titleController,
-                decoration: const InputDecoration(
-                  labelText: '作品标题',
-                  border: OutlineInputBorder(),
-                  hintText: '例如：我的第一部小说',
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('新建作品'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: titleController,
+                    decoration: const InputDecoration(
+                      labelText: '作品标题',
+                      border: OutlineInputBorder(),
+                      hintText: '例如：我的第一部小说',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('作品类型:'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: WorkType.values.map((type) {
+                      return ChoiceChip(
+                        label: Text(type.displayName),
+                        selected: _selectedType == type,
+                        onSelected: (selected) {
+                          if (selected) {
+                            setDialogState(() => _selectedType = type);
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消'),
                 ),
-              ),
-              const SizedBox(height: 16),
-              const Text('作品类型:'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: WorkType.values.map((type) {
-                  return ChoiceChip(
-                    label: Text(type.displayName),
-                    selected: true,
-                    onSelected: (selected) {
-                      if (!selected) {
-                        Navigator.pop(context);
-                        titleController.text = '';
-                      }
-                    },
-                  );
-                }).toList(),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () {
-                if (titleController.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('请输入作品标题')),
-                  );
-                  return;
-                }
-                
-                Navigator.pop(context);
-                _createWork(titleController.text.trim());
-              },
-              child: const Text('创建'),
-            ),
-          ],
+                TextButton(
+                  onPressed: () {
+                    if (titleController.text.trim().isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('请输入作品标题')),
+                      );
+                      return;
+                    }
+
+                    Navigator.pop(context);
+                    _createWork(titleController.text.trim(), _selectedType);
+                  },
+                  child: const Text('创建'),
+                ),
+              ],
+            );
+          },
         );
       },
     );
   }
   
-  Future<void> _createWork(String title) async {
-    final work = await _store.createWork(
+  Future<void> _createWork(String title, WorkType type) async {
+    await _store.createWork(
       title: title,
-      type: WorkType.novel,
+      type: type,
       status: WorkStatus.draft,
     );
-    
-    setState(() {
-      _works.add(work);
-    });
-    
+    if (!mounted) return;
+    _works = _store.works;
+    _filterWorks();
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('作品已创建：$title'),
@@ -203,9 +200,9 @@ class _WorkListPageState extends State<WorkListPage> {
     
     if (confirmed == true) {
       await _store.deleteWork(work.id);
-      setState(() {
-        _works.remove(work);
-      });
+      if (!mounted) return;
+      _works = _store.works;
+      _filterWorks();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('作品已删除'), backgroundColor: Colors.red),
       );
@@ -331,7 +328,7 @@ class _WorkListPageState extends State<WorkListPage> {
                     ElevatedButton.icon(
                       onPressed: () {
                         Navigator.pop(context);
-                        // TODO: 删除作品
+                        _deleteWork(work);
                       },
                       icon: const Icon(Icons.delete, color: Colors.red),
                       label: const Text('删除'),
@@ -367,13 +364,13 @@ class _WorkListPageState extends State<WorkListPage> {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: Row(
               children: [
-                _buildFilterButton('全部', _filterType == 'all'),
+                _buildFilterButton('全部', 'all', _filterType == 'all'),
                 const SizedBox(width: 8),
-                _buildFilterButton('草稿', _filterType == 'draft'),
+                _buildFilterButton('草稿', 'draft', _filterType == 'draft'),
                 const SizedBox(width: 8),
-                _buildFilterButton('进行中', _filterType == 'in_progress'),
+                _buildFilterButton('进行中', 'in_progress', _filterType == 'in_progress'),
                 const SizedBox(width: 8),
-                _buildFilterButton('已完成', _filterType == 'completed'),
+                _buildFilterButton('已完成', 'completed', _filterType == 'completed'),
               ],
             ),
           ),
@@ -389,14 +386,14 @@ class _WorkListPageState extends State<WorkListPage> {
     );
   }
   
-  Widget _buildFilterButton(String label, bool isSelected) {
+  Widget _buildFilterButton(String label, String value, bool isSelected) {
     return ChoiceChip(
       label: Text(label),
       selected: isSelected,
       onSelected: (selected) {
         if (selected) {
           setState(() {
-            _filterType = label;
+            _filterType = value;
           });
           _filterWorks();
         }
@@ -441,6 +438,7 @@ class _WorkListPageState extends State<WorkListPage> {
           onTap: () {
             _showWorkDetail(work);
           },
+          onChanged: _loadWorks,
         );
       },
     );

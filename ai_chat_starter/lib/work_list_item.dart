@@ -1,17 +1,18 @@
 import 'package:flutter/material.dart';
 import 'work.dart';
 import 'work_store.dart';
-import 'ui_components.dart';
 
 /// 作品列表项组件
 class WorkListItem extends StatelessWidget {
   final Work work;
   final VoidCallback onTap;
+  final VoidCallback? onChanged; // 删除等写操作完成后通知父级刷新列表
   
   const WorkListItem({
     super.key,
     required this.work,
     required this.onTap,
+    this.onChanged,
   });
 
   @override
@@ -124,19 +125,6 @@ class WorkListItem extends StatelessWidget {
     }
   }
   
-  String _getStatusTone(String status) {
-    switch (status) {
-      case 'draft':
-        return 'muted';
-      case 'in_progress':
-        return 'info';
-      case 'completed':
-        return 'success';
-      default:
-        return 'neutral';
-    }
-  }
-  
   void _deleteWork(BuildContext context, Work work) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -158,10 +146,11 @@ class WorkListItem extends StatelessWidget {
     
     if (confirmed == true) {
       await WorkStore().deleteWork(work.id);
+      if (!context.mounted) return;
+      onChanged?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('作品已删除'), backgroundColor: Colors.red),
       );
-      Navigator.pop(context);
     }
   }
 }

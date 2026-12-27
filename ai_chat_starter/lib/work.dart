@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:convert';
 import 'outline_store.dart';
-import 'writing_store.dart';
 
 /// 作品数据结构
 class Work {

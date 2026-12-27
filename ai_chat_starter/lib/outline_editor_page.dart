@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'outline_store.dart';
-import 'ui_components.dart';
 
 /// 大纲编辑器页面
 class OutlineEditorPage extends StatefulWidget {
@@ -111,14 +110,16 @@ class _OutlineEditorPageState extends State<OutlineEditorPage> {
         ),
       );
     } else {
-      // 更新现有大纲
-      await OutlineStore().updateCurrentOutline(
+      // 更新现有大纲：先选中，否则 updateCurrentOutline 会因 currentOutline 为空直接返回
+      final store = OutlineStore();
+      store.setCurrentOutline(widget.outline!);
+      await store.updateCurrentOutline(
         title: _titleController.text.trim(),
         sections: _sections,
         totalWordCount: _totalWordCount,
         userNotes: _userNotesController.text.trim(),
       );
-      
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('大纲已更新'),

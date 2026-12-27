@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'outline_store.dart';
+import 'package:ai_chat_starter/outline_store.dart';
 
 /// AI 大纲生成页面
 class AIOutlineGeneratorPage extends StatefulWidget {

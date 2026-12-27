@@ -17,6 +17,7 @@ ephemeral/
 .dart_tool/
 .packages
 .pub-cache/
+.flutter-plugins-dependencies
 build/
 
 # 编辑器与系统垃圾

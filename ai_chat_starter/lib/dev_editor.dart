@@ -291,16 +291,20 @@ class _Slider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = suffix ?? value.toStringAsFixed(0);
+    // 占比类滑块跨度小于 1（0.2~0.8），直接 toInt() 会得到 0 档，Slider 会抛 NaN/Infinity 异常
+    final span = max - min;
+    final divisions = span >= 1 ? span.round() : (span * 100).round();
+    final safeValue = value.isFinite ? value.clamp(min, max) : min;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(children: [
         SizedBox(width: 100, child: Text(label, style: const TextStyle(fontSize: 11))),
         Expanded(
           child: Slider(
-            value: value.clamp(min, max),
+            value: safeValue,
             min: min,
             max: max,
-            divisions: (max - min).toInt(),
+            divisions: divisions,
             label: text,
             onChanged: onChanged,
           ),

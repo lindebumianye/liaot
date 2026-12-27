@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'writing_store.dart';
+import 'package:ai_chat_starter/writing_store.dart';
 
 /// AI 动作类
 class AIAction {

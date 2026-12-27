@@ -43,7 +43,7 @@ const Map<String, String> kCommandDocs = {
   'set_theme_mode': '明暗模式。参数 mode：light / dark / system',
   'expand_sidebar': '展开侧边栏。无参数',
   'collapse_sidebar': '收起侧边栏。无参数',
-  'goto_page': '切换主区域页面。参数 page：chat / providers / help / dev',
+  'goto_page': '切换主区域页面。参数 page：chat / providers / works / outlines / chapters / help / dev',
   'toggle_dev_mode': '进入或退出开发者模式。无参数',
 };
 
@@ -95,9 +95,8 @@ final RegExp _cmdBlock = RegExp(
 
 ParsedReply parseReply(String raw) {
   final commands = <AiCommand>[];
-  final text = raw.replaceAllMapped(_cmdBlock, (m) {
-    final body = (m.group(1) ?? '').trim();
-    if (body.isEmpty) return '';
+  void collect(String body) {
+    if (body.isEmpty) return;
     try {
       final decoded = jsonDecode(body);
       final list = decoded is List ? decoded : [decoded];
@@ -107,12 +106,22 @@ ParsedReply parseReply(String raw) {
           if (kCommandDocs.containsKey(c.action)) commands.add(c);
         }
       }
-      return '';
     } catch (_) {
-      // 命令块没写完或格式不合法：整块剥离，不把 JSON 展示给用户
-      return '';
+      // 命令块没写完或格式不合法：忽略命令，不把 JSON 展示给用户
     }
+  }
+
+  var text = raw.replaceAllMapped(_cmdBlock, (m) {
+    collect((m.group(1) ?? '').trim());
+    return '';
   });
+
+  // 未闭合的命令块（例如流式输出被截断）：从 ```ai-cmd 开始到结尾整段剥离
+  final open = RegExp(r'```ai-cmd\s*', caseSensitive: false).firstMatch(text);
+  if (open != null) {
+    collect(text.substring(open.end).trim());
+    text = text.substring(0, open.start);
+  }
   return ParsedReply(text.trim(), commands);
 }
 
