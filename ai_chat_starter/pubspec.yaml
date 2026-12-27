@@ -1,0 +1,20 @@
+name: ai_chat_starter
+description: 手机+桌面通用的最小大模型聊天助手骨架
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: ^5.9.2
+  flutter_markdown_plus: ^1.0.12
+  shared_preferences: ^2.5.3
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

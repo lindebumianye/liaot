@@ -1,0 +1,28 @@
+# 打包工具链与本地构建环境（体积数 GB，含 Flutter SDK 与嵌套 .git）
+打包工具链/
+打包环境_来自安卓工程/
+AI聊天助手_桌面版_绿色包/
+
+# 打包产物与缓存（匹配任意层级）
+dist/
+AIChat_Portable.zip
+ephemeral/
+*.dll
+*.pdb
+*.zip
+*.log
+*.exe
+
+# Flutter / Dart 缓存
+.dart_tool/
+.packages
+.pub-cache/
+build/
+
+# 编辑器与系统垃圾
+.idea/
+.vscode/
+*.iml
+.DS_Store
+.env
+nul
