@@ -1,3 +1,4 @@
+import 'chinese_text_menu.dart';
 import 'package:flutter/material.dart';
 import 'outline_store.dart';
 
@@ -239,7 +240,7 @@ class _OutlineEditorPageState extends State<OutlineEditorPage> {
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
+                    child: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
                       controller: _sectionTitles,
                       decoration: const InputDecoration(
                         labelText: '章节标题',
@@ -250,7 +251,7 @@ class _OutlineEditorPageState extends State<OutlineEditorPage> {
                   ),
                   const SizedBox(width: 16),
                   Expanded(
-                    child: TextField(
+                    child: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
                       controller: _sectionWordCount,
                       decoration: const InputDecoration(
                         labelText: '字数',

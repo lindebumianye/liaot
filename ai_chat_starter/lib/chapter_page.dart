@@ -1,3 +1,4 @@
+import 'chinese_text_menu.dart';
 import 'package:flutter/material.dart';
 import 'writing_store.dart';
 import 'ui_components.dart';
@@ -101,7 +102,7 @@ class _ChapterPageState extends State<ChapterPage> {
           // 搜索框
           Padding(
             padding: const EdgeInsets.all(8.0),
-            child: TextField(
+            child: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               onChanged: (value) {
                 _searchText = value;
                 _filterContents();
@@ -214,7 +215,7 @@ class _ChapterPageState extends State<ChapterPage> {
       builder: (context) {
         return AlertDialog(
           title: const Text('新建章节'),
-          content: TextField(
+          content: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
             controller: sectionTitle,
             decoration: const InputDecoration(
               labelText: '章节标题',
@@ -421,7 +422,7 @@ class _ChapterEditorPageState extends State<ChapterEditorPage> {
           
           // 文本编辑器
           Expanded(
-            child: TextField(
+            child: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               controller: _contentController,
               decoration: InputDecoration(
                 border: OutlineInputBorder(),

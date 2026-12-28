@@ -1,8 +1,10 @@
+import 'chinese_text_menu.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'dev_config.dart';
 import 'llm_client.dart';
 import 'provider_store.dart';
+import 'typing_indicator.dart';
 
 /// 接入点管理：所有端点、Key、模型由使用者自行添加，应用零内置。
 /// 作为侧边栏外壳里的一个页面，自身不含 Scaffold。
@@ -87,7 +89,7 @@ class _ProvidersPageState extends State<ProvidersPage> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
+      builder: (_) => const SoftLoading(label: '正在测试连接…'),
     );
     String msg;
     try {
@@ -148,7 +150,7 @@ class _ProvidersPageState extends State<ProvidersPage> {
       ),
       Expanded(
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const SoftLoading(label: '正在读取接入点…')
             : (_list.isEmpty
                 ? const Center(
                     child: Padding(
@@ -354,12 +356,12 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(children: [
-          TextField(
+          TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               controller: _name,
               decoration: const InputDecoration(
                   labelText: '名称（自定义）', hintText: '例如：我的网关', border: OutlineInputBorder())),
           const SizedBox(height: 14),
-          TextField(
+          TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
             controller: _url,
             keyboardType: TextInputType.url,
             decoration: const InputDecoration(
@@ -370,7 +372,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
             ),
           ),
           const SizedBox(height: 14),
-          TextField(
+          TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
             controller: _key,
             obscureText: true,
             decoration: const InputDecoration(
@@ -386,7 +388,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
             onChanged: (v) => setState(() => _bearer = v),
           ),
           const SizedBox(height: 8),
-          TextField(
+          TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               controller: _model,
               decoration: const InputDecoration(
                   labelText: '模型名 *', hintText: '与服务端模型列表完全一致', border: OutlineInputBorder())),
@@ -396,8 +398,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
               child: OutlinedButton.icon(
                 onPressed: _fetching ? null : _fetchModels,
                 icon: _fetching
-                    ? const SizedBox(
-                        width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    ? const TypingDots(dotSize: 4.5)
                     : const Icon(Icons.refresh, size: 18),
                 label: Text(_fetching ? '拉取中…' : '拉取模型列表'),
               ),
@@ -418,7 +419,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
               padding: const EdgeInsets.only(top: 6),
               child: DropdownButtonFormField<String>(
                 isExpanded: true,
-                value: _models.contains(_model.text) ? _model.text : null,
+                initialValue: _models.contains(_model.text) ? _model.text : null,
                 decoration: const InputDecoration(
                     labelText: '从拉取结果中选择（也可继续手填上方输入框）',
                     isDense: true,
@@ -433,12 +434,12 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
               ),
             ),
           const SizedBox(height: 14),
-          TextField(
+          TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               controller: _temp,
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(labelText: '温度', border: OutlineInputBorder())),
           const SizedBox(height: 14),
-          TextField(
+          TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
             controller: _headers,
             maxLines: 3,
             decoration: const InputDecoration(

@@ -4,19 +4,25 @@ echo ========================================
 echo   AI Chat Helper - Windows EXE packaging
 echo ========================================
 
-set "FLUTTER=D:\flutter_sdk\bin\flutter.bat"
+if "%FLUTTER_HOME%"=="" (set "FLUTTER=D:\flutter_sdk\bin\flutter.bat") else (set "FLUTTER=%FLUTTER_HOME%\bin\flutter.bat")
 if not exist "%FLUTTER%" (
-  echo [ERROR] Flutter SDK not found at D:\flutter_sdk\bin\flutter.bat
+  echo [ERROR] Flutter SDK not found at %FLUTTER%
+  echo         Set FLUTTER_HOME to your Flutter SDK root, or install it to D:\flutter_sdk
   pause
   exit /b 1
 )
 
 set "PROJ=%~dp0ai_chat_starter"
-set "WORK=D:\aics_build\ai_chat_starter"
+if "%AICS_BUILD_WORK%"=="" (set "WORK=D:\aics_build\ai_chat_starter") else (set "WORK=%AICS_BUILD_WORK%")
 if not exist "%WORK%" mkdir "%WORK%"
 
 echo [1/4] Sync source to ASCII build path (%WORK%) ...
 robocopy "%PROJ%" "%WORK%" /MIR /XD build .dart_tool /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 (
+  echo [ERROR] Source sync failed (robocopy). Check path / permissions.
+  pause
+  exit /b 1
+)
 
 echo [2/4] flutter pub get ...
 pushd "%WORK%"

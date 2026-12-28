@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   dio: ^5.9.2
+  file_picker: ^8.1.2
   flutter_markdown_plus: ^1.0.12
   shared_preferences: ^2.5.3
 

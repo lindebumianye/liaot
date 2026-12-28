@@ -282,8 +282,15 @@ class OutlineStore extends ChangeNotifier {
     );
     
     _currentOutline = updated;
+    // 同步回写内存列表：页面下次刷新前也能读到最新值
+    final idx = _outlines.indexWhere((o) => o.id == updated.id);
+    if (idx >= 0) {
+      _outlines[idx] = updated;
+    } else {
+      _outlines.add(updated);
+    }
     await Outline.save(updated);
-    
+
     notifyListeners();
   }
 

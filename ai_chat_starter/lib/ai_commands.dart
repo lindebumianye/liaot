@@ -43,7 +43,7 @@ const Map<String, String> kCommandDocs = {
   'set_theme_mode': '明暗模式。参数 mode：light / dark / system',
   'expand_sidebar': '展开侧边栏。无参数',
   'collapse_sidebar': '收起侧边栏。无参数',
-  'goto_page': '切换主区域页面。参数 page：chat / providers / works / outlines / chapters / help / dev',
+  'goto_page': '切换主区域页面。参数 page：chat / providers / help / dev（作品/大纲/章节在写作工作台模式，不在此处）',
   'toggle_dev_mode': '进入或退出开发者模式。无参数',
 };
 

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:ai_chat_starter/sidebar_item.dart';
+import 'sidebar_item.dart';
 
 /// 侧栏组件
 class WritingSidebar extends StatelessWidget {

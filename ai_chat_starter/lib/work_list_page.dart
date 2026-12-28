@@ -1,3 +1,4 @@
+import 'chinese_text_menu.dart';
 import 'package:flutter/material.dart';
 import 'work.dart';
 import 'work_store.dart';
@@ -106,7 +107,7 @@ class _WorkListPageState extends State<WorkListPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TextField(
+                  TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
                     controller: titleController,
                     decoration: const InputDecoration(
                       labelText: '作品标题',

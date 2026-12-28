@@ -1,3 +1,4 @@
+import 'chinese_text_menu.dart';
 import 'package:flutter/material.dart';
 import 'outline_store.dart';
 import 'outline_editor_page.dart';
@@ -113,7 +114,7 @@ class _OutlinePageState extends State<OutlinePage> {
           // 搜索框
           Padding(
             padding: const EdgeInsets.all(8.0),
-            child: TextField(
+            child: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               onChanged: (value) {
                 _searchText = value;
                 _filterOutlines();

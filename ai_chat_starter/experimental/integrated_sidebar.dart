@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:ai_chat_starter/work.dart';
-import 'package:ai_chat_starter/work_selector.dart';
+import 'work_selector.dart';
 import 'package:ai_chat_starter/outline_page.dart';
 import 'package:ai_chat_starter/chapter_page.dart';
 import 'package:ai_chat_starter/work_store.dart';

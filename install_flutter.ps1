@@ -56,6 +56,20 @@ if (-not $FlutterExists) {
     & $FlutterBin --version
 }
 
+# 持久化到用户级环境变量：新开终端也能直接用 flutter 与国内镜像
+$BinDir = "$ExtractPath\flutter\bin"
+$UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($UserPath -notlike "*$BinDir*") {
+    $NewPath = if ([string]::IsNullOrEmpty($UserPath)) { $BinDir } else { "$UserPath;$BinDir" }
+    [Environment]::SetEnvironmentVariable('Path', $NewPath, 'User')
+}
+[Environment]::SetEnvironmentVariable('FLUTTER_STORAGE_BASE_URL', 'https://storage.flutter-io.cn', 'User')
+[Environment]::SetEnvironmentVariable('PUB_HOSTED_URL', 'https://pub.flutter-io.cn', 'User')
+Write-Host "已写入用户级 PATH 与镜像变量（重开终端生效）" -ForegroundColor Green
+
+# 开启 Windows 桌面支持
+& $FlutterBin config --enable-windows-desktop | Out-Null
+
 Write-Host ""
 Write-Host "当前会话已设置镜像环境变量：" -ForegroundColor Gray
 Write-Host "  FLUTTER_STORAGE_BASE_URL = $env:FLUTTER_STORAGE_BASE_URL"
@@ -75,5 +89,4 @@ Write-Host "- 首次运行需要安装 Microsoft Visual C++ 2015-2022 Redistribu
 Write-Host "- 确保已安装 Windows 10/11 的开发者模式" -ForegroundColor White
 
 Write-Host ""
-Write-Host "按 Enter 键退出..."
-Read-Host
+Write-Host "脚本结束（不阻塞，便于自动化调用）。" -ForegroundColor Gray

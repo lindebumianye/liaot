@@ -104,7 +104,7 @@ class WritingStore extends ChangeNotifier {
         Platform.environment['HOME'] ??
         Directory.current.path;
     final sep = Platform.pathSeparator;
-    return '$home${sep}Documents${sep}写作$sep';
+    return home + sep + 'Documents' + sep + '写作' + sep;
   }
 
   final List<ChapterContent> _contents = [];
@@ -158,7 +158,13 @@ class WritingStore extends ChangeNotifier {
     final savedPath = prefs.getString('default_save_path');
     _defaultSavePath = (savedPath == null || savedPath.trim().isEmpty)
         ? _fallbackSavePath()
-        : savedPath;
+        : savedPath.trim();
+    // 迁移旧版硬编码路径：无 D 盘的机器会写盘失败
+    if (_defaultSavePath.startsWith('D:/文档/写作/') ||
+        _defaultSavePath.startsWith('D:\\文档\\写作\\')) {
+      _defaultSavePath = _fallbackSavePath();
+      await prefs.setString('default_save_path', _defaultSavePath);
+    }
     _fileFormat = prefs.getString('file_format') ?? '.txt';
     notifyListeners();
   }

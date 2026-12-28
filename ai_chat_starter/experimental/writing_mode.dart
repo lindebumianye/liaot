@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:ai_chat_starter/outline_page.dart';
 import 'package:ai_chat_starter/outline_editor_page.dart';
 import 'package:ai_chat_starter/chapter_page.dart';
-import 'package:ai_chat_starter/sidebar_ui.dart';
+import 'sidebar_ui.dart';
 import 'package:ai_chat_starter/ui_components.dart';
 
 /// 写作模式主界面

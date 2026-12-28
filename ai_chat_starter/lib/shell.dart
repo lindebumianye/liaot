@@ -1,16 +1,16 @@
+import 'chinese_text_menu.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'ai_commands.dart';
 import 'chat_page.dart';
+import 'typing_indicator.dart';
 import 'chat_store.dart';
 import 'dev_config.dart';
+import 'font_settings.dart';
 import 'dev_editor.dart';
 import 'llm_client.dart';
-import 'outline_page.dart';
 import 'provider_store.dart';
 import 'providers_page.dart';
-import 'work_list_page.dart';
-import 'chapter_page.dart';
 
 /// 全局外壳：
 /// 展开 → 侧栏占屏幕一半（可调），侧栏再左右对半（可调）：左边切页面、右边切会话，两栏独立滚动；
@@ -18,7 +18,8 @@ import 'chapter_page.dart';
 /// 开发者模式 → 侧栏成为实时预览，主区显示编辑面板；保存立即生效，取消回滚。
 class AppShell extends StatefulWidget {
   final ValueNotifier<UiConfig> config;
-  const AppShell({super.key, required this.config});
+  final VoidCallback? onSwitchToWorkbench;
+  const AppShell({super.key, required this.config, this.onSwitchToWorkbench});
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -99,7 +100,7 @@ class _AppShellState extends State<AppShell> {
   // ---------- 开发者模式 ----------
 
   void _onNavTap(int i) {
-    if (i == 6 && !_devMode) {
+    if (i == 3 && !_devMode) {
       // 进入开发者模式：以当前生效配置为草稿开始编辑（取消可回滚）
       _draft = _cfg.copy();
       _devMode = true;
@@ -117,6 +118,11 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _onDevSave() async {
     final saved = _draft.copy();
+    // 字体设置是全局即时生效的（不进草稿），保存草稿时不能被旧草稿回滚
+    final live = widget.config.value;
+    saved.fontFamily = live.fontFamily;
+    saved.fontScale = live.fontScale;
+    saved.textBold = live.textBold;
     await _uiStore.save(saved);
     if (!mounted) return;
     widget.config.value = saved; // 立即生效（含主题）
@@ -297,24 +303,18 @@ class _AppShellState extends State<AppShell> {
           final names = {
             'chat': '聊天',
             'providers': '接入点',
-            'works': '作品',
-            'outlines': '大纲',
-            'chapters': '章节',
             'help': '使用帮助',
             'dev': '开发者模式',
           };
           if (!names.containsKey(p)) {
-            results.add('✗ 未知页面：$p');
+            results.add('✗ 未知页面：$p（作品/大纲/章节已移到写作工作台，请切换模式）');
             break;
           }
-          // 与 IndexedStack 子项顺序一一对应：0 聊天 / 1 接入点 / 2 作品 / 3 大纲 / 4 章节 / 5 使用帮助 / 6 开发者模式
+          // 与 IndexedStack 子项顺序一一对应：0 聊天 / 1 接入点 / 2 使用帮助 / 3 开发者模式
           _onNavTap(switch (p) {
             'providers' => 1,
-            'works' => 2,
-            'outlines' => 3,
-            'chapters' => 4,
-            'help' => 5,
-            'dev' => 6,
+            'help' => 2,
+            'dev' => 3,
             _ => 0,
           });
           results.add('✓ 已切换到「${names[p]}」');
@@ -324,7 +324,7 @@ class _AppShellState extends State<AppShell> {
             _onDevCancel();
             results.add('✓ 已退出开发者模式');
           } else {
-            _onNavTap(6);
+            _onNavTap(3);
             results.add('✓ 已进入开发者模式');
           }
           break;
@@ -479,7 +479,7 @@ class _AppShellState extends State<AppShell> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('重命名会话'),
-        content: TextField(
+        content: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
           controller: controller,
           autofocus: true,
           decoration: const InputDecoration(hintText: '会话标题', border: OutlineInputBorder()),
@@ -530,16 +530,14 @@ class _AppShellState extends State<AppShell> {
     if (action == 'delete') await _deleteSession(s);
   }
 
+  // 作品/大纲/章节三页已迁到写作工作台，聊天模式只保留这 4 页
   static const _navIcons = [
     Icons.chat_bubble_outline,
     Icons.hub_outlined,
-    Icons.book_outlined,
-    Icons.menu_book,
-    Icons.edit_note,
     Icons.help_outline,
     Icons.tune,
   ];
-  static const _navLabelKeys = ['nav_chat', 'nav_providers', 'nav_works', 'nav_outlines', 'nav_chapters', 'nav_help', 'nav_dev'];
+  static const _navLabelKeys = ['nav_chat', 'nav_providers', 'nav_help', 'nav_dev'];
 
   // ---------- 收起态 ----------
 
@@ -613,6 +611,18 @@ class _AppShellState extends State<AppShell> {
       ),
       Divider(height: 1, color: theme.dividerColor.withValues(alpha: 0.4)),
       const SizedBox(height: 6),
+      if (widget.onSwitchToWorkbench != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: _square(
+            icon: Icons.dashboard_customize_outlined,
+            selected: false,
+            onTap: widget.onSwitchToWorkbench!,
+            cfg: cfg,
+            devKey: 'nav_workbench',
+            tooltip: '切换到写作工作台',
+          ),
+        ),
       for (var i = 0; i < _navIcons.length; i++)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 2),
@@ -694,20 +704,37 @@ class _AppShellState extends State<AppShell> {
       _paneHeader(theme, cfg,
           icon: Icons.menu,
           title: cfg.label('app_title'),
-          trailing: DevSelectable(
-            devKey: 'sidebar_toggle',
-            cfg: cfg,
-            devMode: _devMode,
-            selectedKey: _selectedKey,
-            onSelect: _onSelectElement,
-            child: IconButton(
-              onPressed: () => setState(() => _collapsed = true),
-              icon: Icon(Icons.menu_open, size: cfg.iconSize + 1),
-              tooltip: cfg.label('collapse'),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+              onPressed: () => FontSettingsDialog.show(context),
+              icon: Icon(Icons.text_fields, size: cfg.iconSize + 1),
+              tooltip: '字体与显示清晰度',
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             ),
-          )),
+            if (widget.onSwitchToWorkbench != null)
+              IconButton(
+                onPressed: widget.onSwitchToWorkbench,
+                icon: Icon(Icons.dashboard_customize_outlined, size: cfg.iconSize + 1),
+                tooltip: '切换到写作工作台',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              ),
+            DevSelectable(
+              devKey: 'sidebar_toggle',
+              cfg: cfg,
+              devMode: _devMode,
+              selectedKey: _selectedKey,
+              onSelect: _onSelectElement,
+              child: IconButton(
+                onPressed: () => setState(() => _collapsed = true),
+                icon: Icon(Icons.menu_open, size: cfg.iconSize + 1),
+                tooltip: cfg.label('collapse'),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              ),
+            ),
+          ])),
       Divider(height: 1, color: theme.dividerColor.withValues(alpha: 0.4)),
       Expanded(
         child: ListView.builder(
@@ -931,7 +958,7 @@ class _AppShellState extends State<AppShell> {
                 index: _pageIndex,
                 children: [
                   _activeSessionId == null
-                      ? const Center(child: CircularProgressIndicator())
+                      ? const SoftLoading(label: '正在准备会话…')
                       : ChatPage(
                           key: ValueKey('chat_${_activeSessionId}_$_configToken'),
                           store: _providerStore,
@@ -948,9 +975,6 @@ class _AppShellState extends State<AppShell> {
                           onCommands: _executeCommands,
                         ),
                   ProvidersPage(store: _providerStore, onChanged: _reloadConfig, ui: cfg),
-                  WorkListPage(),
-                  OutlinePage(),
-                  ChapterPage(),
                   HelpPage(ui: cfg),
                   DevEditorPage(
                     key: ValueKey('dev_$_devRevision'),
@@ -990,7 +1014,7 @@ class _AppShellState extends State<AppShell> {
   }
 }
 
-/// 第三页：使用说明
+/// 第三页（索引 2）：使用说明
 class HelpPage extends StatelessWidget {
   final UiConfig ui;
   const HelpPage({super.key, required this.ui});
@@ -1016,7 +1040,9 @@ class HelpPage extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: const [
             _Hint('手机 + 桌面', '同一套 Flutter 代码覆盖 Android / iOS / Windows / macOS / Linux。布局规则在所有平台一致：展开侧栏占屏幕一半，另一半是会话界面；手机窄屏默认收起，桌面宽屏默认展开。'),
-            _Hint('开发者模式', '侧栏最后一项（第 7 项）「开发者模式」进入编辑：拖拽分隔线调占比、滑块调按钮与文字尺寸、点侧栏元素或下拉选元素后调 X/Y 偏移、逐条编辑显示文字。左侧栏就是实时预览。点「保存并生效」立即应用，「取消」或切走页面即回滚，「恢复默认」只改草稿，需再点保存。'),
+            _Hint('两种模式', '日常聊天模式与写作工作台模式可一键切换（侧栏顶部按钮或收起态小方块），重启会回到上次使用的模式。作品、大纲、章节、人物卡、世界观、事件都在写作工作台里；聊天模式只保留聊天、接入点、使用帮助、开发者模式四项。'),
+            _Hint('字体与显示', '聊天模式侧栏顶部、工作台顶栏的「文字 Aa」图标，或开发者模式的「界面字体与清晰度设置…」打开：可切换界面字体（默认微软雅黑 UI）、全局文字缩放（默认 106%）、清晰字重。字体取自 Windows 自带字体，改动立即生效并重启保留。'),
+            _Hint('开发者模式', '侧栏最后一项（第 4 项）「开发者模式」进入编辑：拖拽分隔线调占比、滑块调按钮与文字尺寸、点侧栏元素或下拉选元素后调 X/Y 偏移、逐条编辑显示文字。左侧栏就是实时预览。点「保存并生效」立即应用，「取消」或切走页面即回滚，「恢复默认」只改草稿，需再点保存。'),
             _Hint('侧栏怎么分', '展开后侧栏左右对半：左边是切页按钮，右边是会话标题按钮，点一下即切换会话。两栏行高一致、顶部对齐，但各自独立滚动——滑动会话列表时切页按钮不会跟着动。'),
             _Hint('收起态', '收起后只剩一列小正方形按钮：上方切页方块，下方每个会话一个编号方块，直接点就能快速切换，不用展开。长按会话方块可重命名或删除。'),
             _Hint('会话管理', '右侧栏顶部「+」新建会话；会话标题默认取第一条消息的前 14 字，过长单行省略、悬停或长按看全称；长按可重命名、删除。切换会话不丢聊天记录，消息存在本机。'),

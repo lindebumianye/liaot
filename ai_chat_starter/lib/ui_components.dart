@@ -1,3 +1,4 @@
+import 'chinese_text_menu.dart';
 import 'package:flutter/material.dart';
 import 'outline_store.dart';
 import 'writing_store.dart';
@@ -263,7 +264,7 @@ class _OutlineEditorState extends State<OutlineEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        TextField(
+        TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
           controller: _titleController,
           decoration: InputDecoration(
             labelText: '大纲标题',
@@ -271,7 +272,7 @@ class _OutlineEditorState extends State<OutlineEditor> {
           ),
         ),
         SizedBox(height: 16),
-        TextField(
+        TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
           controller: _sectionsController,
           decoration: InputDecoration(
             labelText: '章节列表（每行一个章节，格式：标题 (字数)）',
@@ -333,7 +334,7 @@ class _WritingSettingsState extends State<WritingSettings> {
       children: [
         Text('保存设置', style: TextStyle(fontWeight: FontWeight.bold)),
         SizedBox(height: 16),
-        TextField(
+        TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
           decoration: InputDecoration(
             labelText: '默认保存路径',
             border: OutlineInputBorder(),
@@ -342,7 +343,7 @@ class _WritingSettingsState extends State<WritingSettings> {
         ),
         SizedBox(height: 16),
         DropdownButtonFormField<String>(
-          value: _fileFormat,
+          initialValue: _fileFormat,
           items: ['.txt', '.md', '.docx'].map((format) {
             return DropdownMenuItem(
               value: format,

@@ -1,5 +1,7 @@
+import 'chinese_text_menu.dart';
 import 'package:flutter/material.dart';
 import 'dev_config.dart';
+import 'font_settings.dart';
 
 /// 开发者模式编辑面板。
 /// 所有改动先落在传入的 cfg（草稿）上，父层用草稿实时渲染侧栏作为预览；
@@ -95,11 +97,26 @@ class DevEditorPage extends StatelessWidget {
                 cfg.radius = v;
                 onChanged();
               }),
+              const SizedBox(height: 6),
+              OutlinedButton.icon(
+                onPressed: () => FontSettingsDialog.show(context),
+                icon: const Icon(Icons.text_fields, size: 15),
+                label: Text('界面字体与清晰度设置…',
+                    style: TextStyle(fontSize: cfg.fontSize)),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('字体 / 全局文字缩放 / 清晰字重属于全局设置，'
+                    '打开后立即生效并写盘，不走这里的草稿保存。',
+                    style: TextStyle(
+                        fontSize: cfg.fontSize - 2,
+                        color: theme.colorScheme.onSurfaceVariant)),
+              ),
             ]),
             _Section(icon: Icons.open_with_outlined, title: '按钮位置', fontSize: cfg.fontSize, children: [
               DropdownButtonFormField<String>(
                 isExpanded: true,
-                value: selectedKey,
+                initialValue: selectedKey,
                 decoration: InputDecoration(
                   labelText: '选择要移动的元素（也可直接点侧栏上的元素）',
                   isDense: true,
@@ -355,7 +372,7 @@ class _LabelsEditorState extends State<_LabelsEditor> {
         for (final k in kDefaultLabels.keys)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: TextField(
+            child: TextField(contextMenuBuilder: ChineseTextMenu.builder(), 
               controller: _controllers[k],
               style: TextStyle(fontSize: widget.fontSize),
               decoration: InputDecoration(

@@ -2,6 +2,46 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// 全局界面配置。放在 dev_config 里，字体设置与其它配置共用同一入口。
+final ValueNotifier<UiConfig> uiConfig = ValueNotifier<UiConfig>(UiConfig.defaults());
+
+/// 字体预设：Windows 自带字体，不需要把字体文件塞进绿色包。
+/// 中文「不清楚」多半是默认回退到了宋体/细体，换成 UI 优化的等线黑体即可。
+class FontPreset {
+  final String key;
+  final String name;
+  final String family;
+  final List<String> fallbacks;
+  final String note;
+  const FontPreset(this.key, this.name, this.family,
+      {this.fallbacks = const [], this.note = ''});
+}
+
+const List<FontPreset> kFontPresets = [
+  FontPreset('yahei_ui', '微软雅黑 UI（推荐 · 界面最清晰）', 'Microsoft YaHei UI',
+      fallbacks: ['Microsoft YaHei', '微软雅黑', 'DengXian', 'SimHei', 'Segoe UI'],
+      note: 'Windows 为界面显示优化的黑体，笔画均匀、小字号也不发虚'),
+  FontPreset('yahei', '微软雅黑', 'Microsoft YaHei',
+      fallbacks: ['Microsoft YaHei UI', '微软雅黑', 'SimHei', 'Segoe UI'],
+      note: '比 UI 版稍厚重，适合喜欢更实一点的字面'),
+  FontPreset('dengxian', '等线', 'DengXian',
+      fallbacks: ['Microsoft YaHei UI', 'Microsoft YaHei', 'SimHei'],
+      note: 'Windows 10 起自带，横竖等线、清爽'),
+  FontPreset('simhei', '黑体', 'SimHei',
+      fallbacks: ['Microsoft YaHei', 'SimSun'],
+      note: '经典黑体，笔画粗、辨识度高，但字面偏旧'),
+  FontPreset('simsun', '宋体', 'SimSun',
+      fallbacks: ['Microsoft YaHei'],
+      note: '衬线字体，小字号容易发虚，一般不建议'),
+  FontPreset('system', '系统默认（Flutter 原生）', '',
+      fallbacks: [], note: '不指定字体，回到原来的显示效果'),
+];
+
+FontPreset fontPresetOf(String key) => kFontPresets.firstWhere(
+      (e) => e.key == key,
+      orElse: () => kFontPresets.first,
+    );
+
 /// 所有界面文案的默认值。开发者模式里可逐条改写。
 const Map<String, String> kDefaultLabels = {
   'app_title': 'AI 聊天助手',
@@ -38,11 +78,35 @@ const Map<String, String> kDevElements = {
   'nav_chapters': '切页按钮·章节',
   'nav_help': '切页按钮·使用帮助',
   'nav_dev': '切页按钮·开发者模式',
+  'nav_workbench': '切换到写作工作台按钮',
   'new_session': '新建会话按钮',
   'session_row': '会话标题按钮',
   'square': '收起态小方块',
   'chat_clear': '清空会话按钮',
   'chat_send': '发送/停止按钮',
+  // 写作工作台（名称登记；工作台布局由同一套 UiConfig 的占比/尺寸驱动）
+  'wb_sidebar': '工作台左侧栏',
+  'wb_topbar': '工作台顶栏',
+  'wb_nav_detail': '工作台切页·详情',
+  'wb_nav_outline': '工作台切页·大纲',
+  'wb_nav_chapter': '工作台切页·章节',
+  'wb_nav_character': '工作台切页·人物卡',
+  'wb_nav_world': '工作台切页·世界观',
+  'wb_nav_event': '工作台切页·世界状态与事件',
+  'wb_ai_button': '页面 AI 按钮',
+  'wb_verify': '核验按钮',
+  'wb_history': '变更历史按钮',
+  'wb_search': '全局搜索按钮',
+  'wb_diagnostics': '请求诊断按钮',
+  'wb_backup': '导出与备份按钮',
+  'wb_help': '工作台帮助按钮',
+  'wb_models': '接入点/模型快切',
+  'wb_ai_history': 'AI 对话历史按钮',
+  'wb_chapter_workspace': '章节工作台',
+  'wb_packet': '上下文写作包预览',
+  'wb_steps': '生成步骤进度',
+  'wb_longform_data': '大纲节点/伏笔/术语/约束设置',
+  'wb_migrate_longform': '长篇数据迁移按钮',
 };
 
 /// 一整套界面配置：占比、尺寸、元素偏移、文案。
@@ -58,6 +122,9 @@ class UiConfig {
   double radius;
   int themeSeed; // 主题主色 ARGB
   String themeMode; // light / dark / system
+  String fontFamily; // kFontPresets 的 key
+  double fontScale; // 全局文字缩放，作用于所有显式 fontSize
+  bool textBold; // 清晰字重：正文提到 w500，中文细体不再发虚
   bool aiControlEnabled; // 是否允许 AI 直接调整界面与会话
   final Map<String, double> dx;
   final Map<String, double> dy;
@@ -75,6 +142,9 @@ class UiConfig {
     this.radius = 9,
     this.themeSeed = 0xFF5842F2,
     this.themeMode = 'system',
+    this.fontFamily = 'yahei_ui',
+    this.fontScale = 1.06,
+    this.textBold = true,
     this.aiControlEnabled = true,
     Map<String, double>? dx,
     Map<String, double>? dy,
@@ -97,6 +167,9 @@ class UiConfig {
         radius: radius,
         themeSeed: themeSeed,
         themeMode: themeMode,
+        fontFamily: fontFamily,
+        fontScale: fontScale,
+        textBold: textBold,
         aiControlEnabled: aiControlEnabled,
         dx: Map<String, double>.from(dx),
         dy: Map<String, double>.from(dy),
@@ -120,6 +193,9 @@ class UiConfig {
         'radius': radius,
         'themeSeed': themeSeed,
         'themeMode': themeMode,
+        'fontFamily': fontFamily,
+        'fontScale': fontScale,
+        'textBold': textBold,
         'aiControlEnabled': aiControlEnabled,
         'dx': dx,
         'dy': dy,
@@ -140,6 +216,11 @@ class UiConfig {
         themeMode: ['light', 'dark', 'system'].contains(j['themeMode'])
             ? j['themeMode'] as String
             : 'system',
+        fontFamily: kFontPresets.any((e) => e.key == j['fontFamily'])
+            ? j['fontFamily'] as String
+            : 'yahei_ui',
+        fontScale: _clamp((j['fontScale'] as num?)?.toDouble() ?? 1.06, 0.85, 1.5),
+        textBold: j['textBold'] as bool? ?? true,
         aiControlEnabled: j['aiControlEnabled'] as bool? ?? true,
         dx: (j['dx'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
         dy: (j['dy'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
