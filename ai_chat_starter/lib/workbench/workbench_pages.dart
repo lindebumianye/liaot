@@ -14,6 +14,7 @@ import 'ai_panel.dart';
 import 'extras.dart';
 import 'basics.dart';
 import 'chapter_workspace.dart';
+import 'outline_sync_ui.dart';
 import 'work_style.dart';
 
 /// 守卫登记器：scope + guard 实例；unregister 时按实例身份移除。
@@ -924,6 +925,7 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
   }
 
   Future<void> _save({bool silent = false, bool forceOverwrite = false}) async {
+    final beforeText = _storedText;
     // 有 AI 新内容且使用者还在编辑旧内容：先确认，避免把 AI 刚写的覆盖回旧版
     if (_externalChange && _dirty && !forceOverwrite) {
       // 显式三态：null / 未知值（含点弹窗外部、返回键）一律按「取消」处理，
@@ -958,6 +960,7 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
       if (choice != overwrite) return; // 取消 / 点空白 / 返回键：什么都不做
     }
 
+    final afterText = _text.text;
     final o = widget.work.singleton('outline');
     // 以最新数据为基底，只改「大纲正文」，AI 新增的其它字段原样保留
     final data = Map<String, dynamic>.from(o.data);
@@ -987,6 +990,27 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
     });
     widget.onChanged();
     _autoSave?.cancel();
+    // T3：手动保存只提示、不自动调模型（自动保存 silent 不打扰）
+    if (!silent && beforeText.trim() != afterText.trim() && mounted) {
+      final m = ScaffoldMessenger.maybeOf(context);
+      m?.showSnackBar(SnackBar(
+        content: const Text('大纲已保存 · 可把新出现的设定同步到人物卡等板块'),
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(
+          label: '同步新设定',
+          onPressed: () => OutlineSyncUi.proposeAndConfirm(
+            context,
+            store: widget.store,
+            work: widget.work,
+            beforeText: beforeText,
+            afterText: afterText,
+            label: '大纲（手动保存）',
+            manual: true,
+            onChanged: widget.onChanged,
+          ),
+        ),
+      ));
+    }
   }
 
   @override
@@ -1005,26 +1029,46 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
       Padding(
         padding: const EdgeInsets.fromLTRB(18, 10, 12, 4),
         child: Row(children: [
-          if (_externalChange)
-            Text('AI 已改过大纲，本地输入是修改前的内容',
-                style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.error))
-          else if (_dirty)
-            Text('有未保存的修改',
-                style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.error)),
-          if (_externalChange) ...[
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: _adoptExternal,
-              child: const Text('采用 AI 版本', style: TextStyle(fontSize: 11.5)),
-            ),
-          ],
-          if (_saveHint.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Text(_saveHint,
-                  style: const TextStyle(fontSize: 11, color: Colors.green)),
-            ),
-          const Spacer(),
+          Expanded(
+            child: Row(children: [
+              if (_externalChange)
+                Flexible(
+                  child: Text('AI 已改过大纲，本地输入是修改前的内容',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(context).colorScheme.error)),
+                )
+              else if (_dirty)
+                Flexible(
+                  child: Text('有未保存的修改',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          color: Theme.of(context).colorScheme.error)),
+                ),
+              if (_externalChange) ...[
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: _adoptExternal,
+                  style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 28)),
+                  child: const Text('采用 AI 版本', style: TextStyle(fontSize: 11.5)),
+                ),
+              ],
+              if (_saveHint.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 8),
+                  child: Text(_saveHint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: Colors.green)),
+                ),
+            ]),
+          ),
           IconButton(
             onPressed: _undoStep,
             icon: const Icon(Icons.undo, size: 16),
@@ -1040,6 +1084,7 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
             icon: const Icon(Icons.copy_all_outlined, size: 16),
             tooltip: '复制大纲全文',
           ),
+          const SizedBox(width: 4),
           FilledButton.icon(
             onPressed: _saving ? null : () => _save(),
             icon: const Icon(Icons.save_outlined, size: 15),
@@ -1276,19 +1321,17 @@ class _WbEntityListPageState extends State<WbEntityListPage> {
         ]),
       ),
       if (widget.kind == 'character')
-        SizedBox(
-          height: 40,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 18),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 4),
+          // 筛选标签自动换行：窄窗口也能看到全部筛选项，不再被横向裁掉
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: _characterFilters
-                .map((f) => Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Text(f, style: const TextStyle(fontSize: 11)),
-                        selected: _filter == f,
-                        onSelected: (_) => setState(() => _filter = f),
-                      ),
+                .map((f) => ChoiceChip(
+                      label: Text(f, style: const TextStyle(fontSize: 11)),
+                      selected: _filter == f,
+                      onSelected: (_) => setState(() => _filter = f),
                     ))
                 .toList(),
           ),
@@ -1439,6 +1482,7 @@ class _WbCard extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 3),
                     child: SelectableText.rich(
+                      contextMenuBuilder: ChineseTextMenu.builder(),
                       TextSpan(children: [
                         TextSpan(
                             text: '${e.key}：',
@@ -1766,6 +1810,33 @@ class _ChangeHistoryDialogState extends State<ChangeHistoryDialog> {
         content: Text(done ? '已回退：${c.summary}' : '回退失败，记录可能已不存在')));
   }
 
+  Future<void> _revertBatch(String batchId) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('撤销这一批联动', style: TextStyle(fontSize: 15)),
+        content: const Text('同一批大纲联动产生的变更会一起回退：新建的卡片删除、'
+            '更新的字段恢复到联动前的值。回退本身也会记录，可再回退回来。',
+            style: TextStyle(fontSize: 12, height: 1.5)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认撤销')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final n = await widget.store.revertBatch(widget.work, batchId);
+    if (!mounted) return;
+    setState(() {});
+    widget.onChanged();
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已撤销这一批联动（$n 条变更）')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1776,6 +1847,7 @@ class _ChangeHistoryDialogState extends State<ChangeHistoryDialog> {
         '手动' => c.source == 'manual',
         '未核验' => !c.verified,
         '回退记录' => c.summary.startsWith('回退：'),
+        '大纲联动' => c.batchId != null,
         _ => true,
       };
     }).toList();
@@ -1791,7 +1863,7 @@ class _ChangeHistoryDialogState extends State<ChangeHistoryDialog> {
             height: 38,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              children: ['全部', 'AI 修改', '手动', '未核验', '回退记录']
+              children: ['全部', 'AI 修改', '手动', '未核验', '回退记录', '大纲联动']
                   .map((f) => Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
@@ -1859,6 +1931,13 @@ class _ChangeHistoryDialogState extends State<ChangeHistoryDialog> {
                                     OverflowBar(
                                       alignment: MainAxisAlignment.end,
                                       children: [
+                                        if (c.batchId != null)
+                                          TextButton.icon(
+                                            onPressed: () => _revertBatch(c.batchId!),
+                                            icon: const Icon(Icons.undo, size: 14),
+                                            label: const Text('撤销这一批',
+                                                style: TextStyle(fontSize: 11)),
+                                          ),
                                         TextButton.icon(
                                           onPressed: () => copyText(
                                               context, diffOf(c),

@@ -386,6 +386,9 @@ class WorkbenchStore extends ChangeNotifier {
     );
     w.changes.add(revertCs);
     c.verified = true;
+    // 单条回退后让原记录脱离联动批次：否则之后点「撤销这一批」会把它
+    // 再回退一次（重复撤销），造成变更链混乱。
+    c.batchId = null;
     w.updatedAt = DateTime.now();
     await _write(w);
     notifyListeners();
@@ -910,6 +913,177 @@ class WorkbenchStore extends ChangeNotifier {
     await _write(w);
   }
 
+  /// 大纲联动批量写入：内存事务 + 一次写盘 + 一批带相同 batchId 的 ChangeSet。
+  ///
+  /// 关键约束（方案复核修正）：
+  /// - 不逐条调 applyEntityChange（它每次都 _write + notify，十几张卡会写十几次，
+  ///   且拿不到统一 batchId）；
+  /// - 每个实体每批最多一条 ChangeSet，否则逆序整批回退会恢复到"批内中间态"；
+  /// - 先收集 before 快照，改内存失败时用快照恢复再抛，绝不产生半成品 ChangeSet。
+  Future<List<ChangeSet>> applySyncBatch(WbWork w, SyncBatch batch,
+      {String? aiSessionId}) async {
+    await _ensure();
+    if (batch.isEmpty) return <ChangeSet>[];
+    final entityBefore = <String, Map<String, dynamic>?>{};
+    for (final id in batch.entityAfter.keys) {
+      entityBefore[id] = w.entities[id]?.copy().toJson();
+    }
+    final longformBefore = longformSnapshot(w);
+    final longformAfter =
+        batch.longformAfter == null ? null : Map<String, dynamic>.from(batch.longformAfter!);
+    final created = <ChangeSet>[];
+    try {
+      // 内存事务：一次性改完
+      for (final e in batch.entityAfter.entries) {
+        final ent = WbEntity.fromJson(Map<String, dynamic>.from(e.value));
+        if (ent.id != e.key) {
+          throw StateError('联动实体 id 不一致：${e.key}');
+        }
+        ent.updatedAt = DateTime.now();
+        w.entities[e.key] = ent;
+      }
+      if (longformAfter != null) _applyLongformSnapshot(w, longformAfter);
+
+      for (final e in batch.entityAfter.entries) {
+        final ent = w.entities[e.key]!;
+        final cs = ChangeSet(
+          id: _newId(),
+          workId: w.id,
+          scope: ent.kind,
+          entityId: e.key,
+          before: entityBefore[e.key],
+          after: Map<String, dynamic>.from(ent.toJson()),
+          source: 'ai',
+          summary: batch.summaries[e.key] ?? '大纲联动：新增${kWbKindNames[ent.kind] ?? ent.kind}',
+          aiSessionId: aiSessionId,
+          batchId: batch.batchId,
+        );
+        w.changes.add(cs);
+        created.add(cs);
+      }
+      if (longformAfter != null) {
+        final cs = ChangeSet(
+          id: _newId(),
+          workId: w.id,
+          scope: 'work',
+          entityId: 'longform_config',
+          before: {'longform': longformBefore},
+          after: {'longform': longformAfter},
+          source: 'ai',
+          summary: batch.longformSummary.isEmpty
+              ? '大纲联动：术语 / 伏笔'
+              : batch.longformSummary,
+          aiSessionId: aiSessionId,
+          batchId: batch.batchId,
+        );
+        w.changes.add(cs);
+        created.add(cs);
+      }
+      w.updatedAt = DateTime.now();
+      await _write(w); // 一次写盘（内部有串行写锁）
+      notifyListeners(); // 一次刷新
+      return created;
+    } catch (_) {
+      // 失败不产生任何 ChangeSet：恢复实体与长篇配置的内存状态
+      w.changes.removeWhere((c) => created.contains(c));
+      for (final e in entityBefore.entries) {
+        final b = e.value;
+        if (b == null) {
+          w.entities.remove(e.key);
+        } else {
+          w.entities[e.key] = WbEntity.fromJson(Map<String, dynamic>.from(b));
+        }
+      }
+      if (longformAfter != null) _applyLongformSnapshot(w, longformBefore);
+      rethrow;
+    }
+  }
+
+  /// 整批撤销：按批内 ChangeSet 的逆序恢复到各自 before，产生新的回退记录。
+  /// 语义与单条 revert 一致：新建的删除、更新的恢复旧值，一次写盘一次刷新。
+  Future<int> revertBatch(WbWork w, String batchId) async {
+    await _ensure();
+    // 直接用写入顺序的逆序，不依赖时间戳精度（Windows 下同一批 at 可能相同）
+    final batch = w.changes.reversed.where((c) => c.batchId == batchId).toList();
+    if (batch.isEmpty) return 0;
+    final reverts = <ChangeSet>[];
+    final wasVerified = <ChangeSet, bool>{
+      for (final c in batch) c: c.verified,
+    };
+    try {
+      for (final c in batch) {
+        final stateBeforeRevert = c.deleted ? null : c.after;
+        final target = c.before;
+        if (c.scope == 'work' && c.entityId == 'longform_config') {
+          // 联动批次的术语/伏笔只做「增量回退」：删掉本批新增的 id。
+          // 不能用 before 的整体快照覆盖，否则联动之后使用者新加的术语 /
+          // 伏笔、改过的文风与约束都会被一起回滚掉。
+          final bf = target?['longform'];
+          final af = c.after['longform'];
+          if (bf is Map && af is Map) {
+            final kill = <String>{};
+            for (final key in const ['glossary', 'foreshadows']) {
+              final oldIds = (bf[key] as List? ?? [])
+                  .whereType<Map>()
+                  .map((e) => (e['id'] ?? '').toString())
+                  .toSet();
+              for (final e in (af[key] as List? ?? []).whereType<Map>()) {
+                final id = (e['id'] ?? '').toString();
+                if (id.isNotEmpty && !oldIds.contains(id)) kill.add('$key:$id');
+              }
+            }
+            w.glossary.removeWhere((g) => kill.contains('glossary:${g.id}'));
+            w.foreshadows
+                .removeWhere((f) => kill.contains('foreshadows:${f.id}'));
+          }
+        } else if (c.scope == 'work') {
+          final b = target == null ? null : target['longform'];
+          _applyLongformSnapshot(w, b is Map ? Map<String, dynamic>.from(b) : null);
+        } else if (c.entityId != null) {
+          final eid = c.entityId!;
+          if (target == null) {
+            w.entities.remove(eid);
+          } else {
+            w.entities[eid] = WbEntity.fromJson(Map<String, dynamic>.from(target));
+          }
+        }
+        final rc = ChangeSet(
+          id: _newId(),
+          workId: w.id,
+          scope: c.scope,
+          entityId: c.entityId,
+          before: stateBeforeRevert == null
+              ? null
+              : Map<String, dynamic>.from(stateBeforeRevert),
+          after: c.scope == 'work' && c.entityId == 'longform_config'
+              ? <String, dynamic>{'longform': longformSnapshot(w)}
+              : (target == null
+                  ? <String, dynamic>{}
+                  : Map<String, dynamic>.from(target)),
+          source: 'manual',
+          deleted: target == null,
+          summary: '回退：${c.summary}',
+        );
+        w.changes.add(rc);
+        reverts.add(rc);
+        c.verified = true;
+        c.batchId = null; // 已回退的原记录脱离批次，避免重复撤销
+      }
+      w.updatedAt = DateTime.now();
+      await _write(w);
+      notifyListeners();
+      return reverts.length;
+    } catch (_) {
+      w.changes.removeWhere((c) => reverts.contains(c));
+      // 写盘失败时把批次标记与核验状态还原，避免内存与磁盘不一致
+      for (final c in batch) {
+        c.batchId = batchId;
+        c.verified = wasVerified[c] ?? c.verified;
+      }
+      rethrow; // 实体/长篇配置的内存态交给调用方重载
+    }
+  }
+
   /// 长篇配置快照（供 ChangeSet 前后对比与回退）。
   static Map<String, dynamic> longformSnapshot(WbWork w) => {
         'outlineNodes': OutlineNode.listToJson(w.outlineNodes),
@@ -969,7 +1143,8 @@ class WorkbenchStore extends ChangeNotifier {
 
   /// 记录一次可回退的长篇配置修改：调用前先取快照，改完内存后调用。
   Future<void> persistWorkWithChange(
-      WbWork w, Map<String, dynamic> before, String summary) async {
+      WbWork w, Map<String, dynamic> before, String summary,
+      {String source = 'manual'}) async {
     final cs = ChangeSet(
       id: _newId(),
       workId: w.id,
@@ -977,7 +1152,7 @@ class WorkbenchStore extends ChangeNotifier {
       entityId: 'longform_config',
       before: {'longform': before},
       after: {'longform': longformSnapshot(w)},
-      source: 'manual',
+      source: source,
       summary: summary,
     );
     w.changes.add(cs);

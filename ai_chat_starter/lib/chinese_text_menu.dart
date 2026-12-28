@@ -64,4 +64,31 @@ class ChineseTextMenu {
         label: label,
         onPressed: onPressed,
       );
+
+  /// 根部 SelectionArea 的右键菜单（点空白处 / 选中文字后右键）。
+  /// Flutter 默认走 MaterialLocalizations，未注册中文代理时会显示
+  /// 「Select all / Copy」等英文；这里统一映射成中文，并过滤非核心条目。
+  static Widget regionBuild(BuildContext context, SelectableRegionState state) {
+    const labels = {
+      ContextMenuButtonType.cut: '剪切',
+      ContextMenuButtonType.copy: '复制',
+      ContextMenuButtonType.paste: '粘贴',
+      ContextMenuButtonType.selectAll: '全选',
+    };
+    final items = <ContextMenuButtonItem>[];
+    for (final item in state.contextMenuButtonItems) {
+      final label = labels[item.type];
+      if (label == null) continue;
+      items.add(ContextMenuButtonItem(
+        type: item.type,
+        label: label,
+        onPressed: item.onPressed,
+      ));
+    }
+    if (items.isEmpty) return const SizedBox.shrink();
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: state.contextMenuAnchors,
+      buttonItems: items,
+    );
+  }
 }

@@ -13,6 +13,8 @@ import 'entities.dart';
 import 'error_text.dart';
 import 'longform_models.dart';
 import 'long_text_writer.dart';
+import 'outline_sync.dart';
+import 'outline_sync_dialog.dart';
 import 'usage_ledger.dart';
 import 'step_progress.dart';
 import 'workbench_store.dart';
@@ -550,6 +552,92 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
         StepItem(id: 'diff', title: '生成前后对比与回退入口', hint: '可逐条回退'),
       ];
 
+  /// 大纲联动触发点：异步、不阻塞主气泡；与手动入口共用引擎的全局 epoch/token。
+  /// 联动失败只提示，绝不影响已经写入的大纲、也不写任何设定。
+  Future<void> _triggerOutlineSync(
+    String beforeText,
+    String afterText, {
+    required String sessionId,
+    String label = '大纲',
+  }) async {
+    bool autoOn;
+    try {
+      autoOn = await OutlineSyncEngine.enabled();
+    } catch (_) {
+      return;
+    }
+    if (!autoOn) return;
+    final token = OutlineSyncEngine.begin();
+    final epoch = OutlineSyncEngine.epoch;
+    try {
+      final plan = await OutlineSyncEngine.propose(
+        store: widget.store,
+        work: widget.work,
+        beforeText: beforeText,
+        afterText: afterText,
+        token: token,
+        sessionId: sessionId,
+        sourceLabel: label,
+        onStage: (t) {
+          if (mounted && OutlineSyncEngine.isCurrent(epoch, token)) {
+            _steps.detail('大纲联动：$t');
+          }
+        },
+      );
+      if (!mounted || !OutlineSyncEngine.isCurrent(epoch, token) ||
+          !plan.hasItems) return;
+      await _showSyncDialog(plan, sessionId);
+    } catch (e) {
+      if (!mounted || !OutlineSyncEngine.isCurrent(epoch, token)) return;
+      final m = ScaffoldMessenger.maybeOf(context);
+      if (m == null) return;
+      m.showSnackBar(SnackBar(
+          content: Text('本次联动未完成，$label已保存（${friendlyError(e).short}）'),
+          duration: const Duration(seconds: 4)));
+    }
+  }
+
+  /// 确认框 → 一次批量写入（带 batchId）→ SnackBar 整批撤销。
+  /// 取消后把清单挂到结果气泡，本次会话不再自动弹（方案 §5.6）。
+  Future<void> _showSyncDialog(SyncPlan plan, String sessionId) async {
+    final sid = sessionId.isEmpty ? null : sessionId;
+    final ok = await OutlineSyncDialog.show(
+      context,
+      plan: plan,
+      onApply: (p) async {
+        final batch = p.toBatch(widget.work);
+        final changes = await widget.store
+            .applySyncBatch(widget.work, batch, aiSessionId: sid);
+        widget.onChanged();
+        if (mounted) {
+          final m = ScaffoldMessenger.maybeOf(context);
+          m?.hideCurrentSnackBar();
+          m?.showSnackBar(SnackBar(
+            content: Text('已同步 ${changes.length} 处设定（${p.selectedCount} 项）'),
+            duration: const Duration(seconds: 8),
+            action: SnackBarAction(
+              label: '撤销本次',
+              onPressed: () async {
+                final n = await widget.store.revertBatch(widget.work, batch.batchId);
+                widget.onChanged();
+                if (mounted) {
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(content: Text('已撤销本次联动（$n 条变更）')));
+                }
+              },
+            ),
+          ));
+        }
+      },
+    );
+    if (!ok && mounted) {
+      // 用户点了「不写入」：清单留到气泡按钮，可手动再打开，不自动重复弹
+      setState(() {
+        if (_msgs.isNotEmpty) _msgs.last.syncPlan = plan;
+      });
+    }
+  }
+
   String _currentScopeText() {
     if (widget.scope == 'detail') return widget.work.intro;
     return widget.work.singleton('outline').field('大纲正文');
@@ -747,6 +835,10 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
         _token = null;
       });
       _steps.finish();
+      if (widget.scope == 'outline') {
+        unawaited(_triggerOutlineSync(beforeText, res.text,
+            sessionId: session.id));
+      }
       widget.onChanged();
       _scrollDown();
     } catch (e) {
@@ -978,6 +1070,17 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
       await widget.store.saveSession(widget.work, session,
           changeIds: changes.map((e) => e.id).toList());
       _steps.detail('已写入 ${changes.length} 处修改');
+      if (widget.scope == 'outline') {
+        for (final c in changes) {
+          if (c.scope != 'outline') continue;
+          final b = ((c.before?['data'] as Map? ?? {})['大纲正文'] ?? '').toString();
+          final a = ((c.after['data'] as Map? ?? {})['大纲正文'] ?? '').toString();
+          if (b != a && a.trim().isNotEmpty) {
+            unawaited(_triggerOutlineSync(b, a, sessionId: session.id));
+            break;
+          }
+        }
+      }
       await recordUsage('ok');
       _steps.next();
       if (!mounted) return;
@@ -1508,6 +1611,15 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
                       icon: const Icon(Icons.play_arrow, size: 13),
                       label: const Text('接着上次继续', style: TextStyle(fontSize: 11)),
                     ),
+                  if (m.syncPlan != null && m.syncPlan!.hasItems)
+                    OutlinedButton.icon(
+                      onPressed: () => _showSyncDialog(
+                          m.syncPlan!, _session?.id ?? ''),
+                      icon: const Icon(Icons.account_tree_outlined, size: 13),
+                      label: Text(
+                          '${m.syncPlan!.items.length} 项新设定 → 确认同步',
+                          style: const TextStyle(fontSize: 11)),
+                    ),
                   if (widget.scope == 'chapter' &&
                       widget.onGoChapter != null &&
                       m.retryText.isNotEmpty)
@@ -1580,6 +1692,7 @@ class _PanelMsg {
   String historyHint = '';
   String thinkingText = '';
   int thinkingChars = 0;
+  SyncPlan? syncPlan; // 大纲联动确认清单（取消后可在气泡里重新打开）
   _PanelMsg(this.role, this.text,
       {List<ChangeSet>? changes, this.live = false})
       : changes = changes ?? <ChangeSet>[];

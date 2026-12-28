@@ -160,6 +160,8 @@ class ChangeSet {
   bool verified;
   String summary;
   String? aiSessionId;
+  /// 同一批联动写入共用，支持「整批撤销」。旧数据无此字段时为 null。
+  String? batchId;
 
   ChangeSet({
     required this.id,
@@ -174,6 +176,7 @@ class ChangeSet {
     this.verified = false,
     this.summary = '',
     this.aiSessionId,
+    this.batchId,
   }) : at = at ?? DateTime.now();
 
   Map<String, dynamic> toJson() => {
@@ -189,6 +192,7 @@ class ChangeSet {
         'verified': verified,
         'summary': summary,
         'aiSessionId': aiSessionId,
+        if (batchId != null) 'batchId': batchId,
       };
 
   factory ChangeSet.fromJson(Map<String, dynamic> j) => ChangeSet(
@@ -214,7 +218,32 @@ class ChangeSet {
         verified: j['verified'] == true,
         summary: (j['summary'] ?? '').toString(),
         aiSessionId: j['aiSessionId']?.toString(),
+        batchId: j['batchId']?.toString(),
       );
+}
+
+/// 一次「大纲联动」批量写入的目标状态。
+/// 由 outline_sync.dart 组装，交给 WorkbenchStore.applySyncBatch 做内存事务 +
+/// 一次写盘 + 一批带相同 batchId 的 ChangeSet（可整批撤销）。
+class SyncBatch {
+  final String batchId;
+  /// entityId -> 完整实体 JSON（含 id/kind/data）；联动不删除实体，故无 null。
+  final Map<String, Map<String, dynamic>> entityAfter;
+  /// entityId -> 变更摘要，用于 ChangeSet.summary。
+  final Map<String, String> summaries;
+  /// 非 null 时表示本批要写入的术语表/伏笔等长篇配置（完整 longformSnapshot 形态）。
+  final Map<String, dynamic>? longformAfter;
+  final String longformSummary;
+
+  const SyncBatch({
+    required this.batchId,
+    required this.entityAfter,
+    this.summaries = const {},
+    this.longformAfter,
+    this.longformSummary = '',
+  });
+
+  bool get isEmpty => entityAfter.isEmpty && longformAfter == null;
 }
 
 /// AI 面板会话记录（每作品每作用域可保留多条）。

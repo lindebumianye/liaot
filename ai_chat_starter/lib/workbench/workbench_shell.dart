@@ -19,6 +19,7 @@ import 'step_progress.dart';
 import 'ai_panel.dart';
 import 'entities.dart';
 import 'longform_models.dart';
+import 'outline_sync_ui.dart';
 import 'extras.dart';
 import 'verification.dart';
 import 'workbench_pages.dart';
@@ -290,7 +291,19 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
     final theme = Theme.of(context);
     final cfg = _cfg;
     final screen = MediaQuery.of(context).size.width;
-    final width = _collapsed ? cfg.collapsedWidth : screen * cfg.sidebarRatio;
+    // 侧栏宽度：尊重开发者模式的比例，但保证左栏「功能」与右栏「作品」
+    // 都有可用最小宽度，避免窄窗口把「世界状态」这类标签截成省略号。
+    final double width;
+    if (_collapsed) {
+      width = cfg.collapsedWidth;
+    } else {
+      final target = screen * cfg.sidebarRatio;
+      final cap = screen * 0.44;
+      const minW = 264.0;
+      width = cap <= minW
+          ? cap
+          : (target < minW ? minW : (target > cap ? cap : target));
+    }
     final work = _store.activeWork;
 
     return Focus(
@@ -379,187 +392,388 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
 
   void _refresh() => setState(() {});
 
+  // ---------------- 顶栏：主操作常驻 + 低频功能收进「更多」
+
+  Widget _barIcon(ThemeData theme,
+      {required IconData icon,
+      required String tip,
+      required VoidCallback? onTap,
+      bool active = false}) {
+    final scheme = theme.colorScheme;
+    return IconButton(
+      onPressed: onTap,
+      icon: Icon(icon, size: 17),
+      tooltip: tip,
+      style: IconButton.styleFrom(
+        foregroundColor:
+            active ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+        backgroundColor:
+            active ? scheme.primaryContainer.withValues(alpha: 0.7) : null,
+        minimumSize: const Size(34, 32),
+        maximumSize: const Size(34, 32),
+        padding: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
+
+  Widget _barButton(ThemeData theme,
+      {required IconData icon,
+      required String label,
+      required String tip,
+      required VoidCallback? onTap,
+      bool active = false}) {
+    final scheme = theme.colorScheme;
+    return Tooltip(
+      message: tip,
+      child: Material(
+        color: active
+            ? scheme.primaryContainer.withValues(alpha: 0.8)
+            : scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            height: 32,
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: active
+                      ? Colors.transparent
+                      : scheme.outlineVariant.withValues(alpha: 0.45)),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon,
+                  size: 14,
+                  color: active
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurfaceVariant),
+              const SizedBox(width: 5),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: active ? scheme.onPrimaryContainer : scheme.onSurface)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 低频功能统一收进「更多」，顶栏只保留常用动作，窗口变窄也不会被遮挡。
+  Widget _moreMenu(ThemeData theme, WbWork work) {
+    final scheme = theme.colorScheme;
+    final items = <(IconData, String, VoidCallback)>[
+      (
+        Icons.history,
+        '变更历史',
+        () => ChangeHistoryDialog.show(context,
+            store: _store, work: work, onChanged: _refresh)
+      ),
+      (
+        Icons.backup_outlined,
+        '导出 / 备份 / 恢复',
+        () => BackupDialog.show(context,
+            store: _store, work: work, onChanged: _refresh)
+      ),
+      (Icons.forum_outlined, 'AI 对话历史', _showAiHistory),
+      (
+        Icons.speed,
+        '请求诊断 / 用量明细',
+        () => DiagnosticsDialog.show(context, work: work)
+      ),
+      (
+        Icons.account_tree_outlined,
+        '与大纲同步（全量扫描）',
+        () => OutlineSyncUi.scanAllAndConfirm(context,
+            store: _store, work: work, onChanged: _refresh)
+      ),
+      (
+        Icons.drive_file_move_outline,
+        '迁移旧大纲 / 章节',
+        () async {
+          final r = await _store.migrateLongform(work);
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('长篇数据迁移完成：$r')));
+          _refresh();
+        }
+      ),
+      (
+        Icons.text_fields,
+        '字体与显示清晰度',
+        () => FontSettingsDialog.show(context)
+      ),
+      (
+        Icons.help_outline,
+        '工作台使用帮助',
+        () => WorkbenchHelpDialog.show(context)
+      ),
+    ];
+    return PopupMenuButton<int>(
+      tooltip: '更多工作台功能（历史 / 备份 / 同步 / 字体 / 帮助）',
+      position: PopupMenuPosition.under,
+      padding: EdgeInsets.zero,
+      color: scheme.surfaceContainerHigh,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      onSelected: (i) => items[i].$3(),
+      itemBuilder: (_) => [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i == 2 || i == 6) const PopupMenuDivider(height: 8),
+          PopupMenuItem<int>(
+            value: i,
+            height: 38,
+            child: Row(children: [
+              Icon(items[i].$1, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              Text(items[i].$2, style: const TextStyle(fontSize: 12)),
+            ]),
+          ),
+        ],
+      ],
+      child: Container(
+        height: 32,
+        width: 34,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        ),
+        child: Icon(Icons.more_horiz, size: 18, color: scheme.onSurfaceVariant),
+      ),
+    );
+  }
+
   Widget _topBar(ThemeData theme, WbWork? work) {
+    final scheme = theme.colorScheme;
+    final scopeName = work == null ? '' : (kWbKindNames[_wbScopes[_page]] ?? '');
+    final style = work == null ? '' : WorkConstraints.from(work.constraints).style;
     return Container(
       height: _cfg.headerHeight,
-      padding: const EdgeInsets.fromLTRB(14, 6, 10, 6),
       decoration: BoxDecoration(
-        border:
-            Border(bottom: BorderSide(color: theme.dividerColor.withValues(alpha: 0.35))),
+        color: scheme.surfaceContainerLowest,
+        border: Border(
+            bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45))),
       ),
-      child: Row(children: [
-        IconButton(
-          onPressed: () {
-            setState(() => _collapsed = !_collapsed);
-            _saveLayout();
-          },
-          icon: Icon(_collapsed ? Icons.menu_open : Icons.menu, size: _cfg.iconSize + 2),
-          tooltip: _collapsed ? '展开侧边栏' : '收起侧边栏',
-        ),
-        const SizedBox(width: 4),
-        Expanded(
-          child: Tooltip(
-            message: work == null
-                ? '写作工作台 · 我的作品'
-                : '当前作品：${work.title}｜当前页面：${kWbKindNames[_wbScopes[_page]] ?? ''}',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  work == null
-                      ? '写作工作台 · 我的作品'
-                      : '写作工作台 · ${kWbKindNames[_wbScopes[_page]] ?? ''}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: LayoutBuilder(builder: (context, box) {
+        // compact：按钮只留图标 + tooltip；tight：模型名也收起，只留图标
+        final compact = box.maxWidth < 980;
+        final tight = box.maxWidth < 720;
+        return Row(children: [
+          _barIcon(theme,
+              icon: _collapsed ? Icons.menu_open : Icons.menu,
+              tip: _collapsed ? '展开侧边栏' : '收起侧边栏',
+              onTap: () {
+                setState(() => _collapsed = !_collapsed);
+                _saveLayout();
+              }),
+          const SizedBox(width: 2),
+          Expanded(
+            child: Tooltip(
+              message: work == null
+                  ? '写作工作台 · 我的作品'
+                  : '当前作品：${work.title}｜当前页面：$scopeName',
+              child: Row(children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.8),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(work == null ? Icons.edit_note : _wbIcons[_page],
+                      size: 17, color: scheme.onPrimaryContainer),
                 ),
-                if (work != null)
-                  Text(work.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 10,
-                          color: theme.colorScheme.onSurfaceVariant)),
-              ],
-            ),
-          ),
-        ),
-        IconButton(
-          onPressed: () => BackupDialog.show(context,
-              store: _store, work: work, onChanged: _refresh),
-          icon: const Icon(Icons.backup_outlined, size: 16),
-          tooltip: '导出整本 / 整包备份 / 从备份恢复',
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Chip(
-            avatar: const Icon(Icons.edit_note, size: 13),
-            label: const Text('工作台模式', style: TextStyle(fontSize: 10)),
-            backgroundColor: theme.colorScheme.primaryContainer,
-            side: BorderSide.none,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
-          ),
-        ),
-        OutlinedButton.icon(
-          onPressed: widget.onExit,
-          icon: const Icon(Icons.chat_bubble_outlined, size: 15),
-          label: const Text('切到日常聊天', style: TextStyle(fontSize: 11.5)),
-          style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(0, 32),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-        ),
-        // 工作台内直接切接入点/模型，不用回聊天模式
-        if (_providers.isNotEmpty)
-          PopupMenuButton<String>(
-            tooltip: '切换接入点 / 模型',
-            padding: EdgeInsets.zero,
-            onSelected: (id) async {
-              await ProviderStore().setActiveId(id);
-              if (mounted) setState(() => _activeProviderId = id);
-            },
-            itemBuilder: (_) => _providers
-                .map((c) => PopupMenuItem<String>(
-                      value: c.id,
-                      child: Text('${c.name} · ${c.model}',
-                          maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5)),
-                    ))
-                .toList(),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.hub_outlined, size: 14),
-                const SizedBox(width: 4),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 120),
-                  child: Text(
-                    _activeModel(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11.5),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(children: [
+                        Flexible(
+                          child: Text(
+                            work == null
+                                ? '写作工作台 · 我的作品'
+                                : '写作工作台 · $scopeName',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.2),
+                          ),
+                        ),
+                        if (!compact) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer
+                                  .withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text('工作台模式',
+                                style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.4,
+                                    color: scheme.onPrimaryContainer)),
+                          ),
+                        ],
+                      ]),
+                      if (work != null && !tight)
+                        Text(work.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 10.5,
+                                color: scheme.onSurfaceVariant)),
+                    ],
                   ),
                 ),
-                const Icon(Icons.arrow_drop_down, size: 14),
               ]),
             ),
           ),
-        if (work != null) ...[
-          const SizedBox(width: 4),
-          IconButton(
-            onPressed: () => GlobalSearchDialog.show(context,
-                store: _store,
-                work: work,
-                onJump: (s, q) {
-                  _jumpToSearch(s, q);
-                }),
-            icon: const Icon(Icons.search, size: 16),
-            tooltip: '全局搜索（Ctrl+F）',
-          ),
-          IconButton(
-            onPressed: _showAiHistory,
-            icon: const Icon(Icons.forum_outlined, size: 16),
-            tooltip: 'AI 对话历史',
-          ),
-          IconButton(
-            onPressed: () => DiagnosticsDialog.show(context, work: work),
-            icon: const Icon(Icons.speed, size: 16),
-            tooltip: '请求诊断 / 用量明细',
-          ),
-          IconButton(
-            onPressed: () async {
-              final r = await _store.migrateLongform(work);
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('长篇数据迁移完成：$r')));
-              _refresh();
-            },
-            icon: const Icon(Icons.drive_file_move_outline, size: 16),
-            tooltip: '迁移旧大纲/章节为长篇结构（大纲节点 + 章节独立文件）',
-          ),
-          TextButton.icon(
-            onPressed: () => WorkStyleDialog.show(context,
-                store: _store, work: work, onChanged: _refresh),
-            icon: const Icon(Icons.brush_outlined, size: 15),
-            label: Text(
-              (WorkConstraints.from(work.constraints).style.isEmpty)
-                  ? '整本文风'
-                  : '整本文风 ✓',
-              style: const TextStyle(fontSize: 11.5)),
-          ),
-          IconButton(
-            onPressed: () => FontSettingsDialog.show(context),
-            icon: const Icon(Icons.text_fields, size: 16),
-            tooltip: '字体与显示清晰度（换字体 / 缩放 / 清晰字重）',
-          ),
-          IconButton(
-            onPressed: () => WorkbenchHelpDialog.show(context),
-            icon: const Icon(Icons.help_outline, size: 16),
-            tooltip: '工作台使用帮助 / 快捷键',
-          ),
-          TextButton.icon(
-            onPressed: () => ChangeHistoryDialog.show(context,
-                store: _store, work: work, onChanged: _refresh),
-            icon: const Icon(Icons.history, size: 15),
-            label: const Text('变更历史', style: TextStyle(fontSize: 11.5)),
-          ),
-          const SizedBox(width: 4),
-          FilledButton.tonalIcon(
-            onPressed: () => _showVerify(context, work),
-            icon: const Icon(Icons.fact_check_outlined, size: 15),
-            label: const Text('核验', style: TextStyle(fontSize: 11.5)),
-          ),
-        ],
-      ]),
+          // 工作台内直接切接入点 / 模型，不用回聊天模式
+          if (_providers.isNotEmpty) ...[
+            PopupMenuButton<String>(
+              tooltip: '当前模型：${_activeModel()}\n点击切换接入点 / 模型',
+              position: PopupMenuPosition.under,
+              padding: EdgeInsets.zero,
+              onSelected: (id) async {
+                await ProviderStore().setActiveId(id);
+                if (mounted) setState(() => _activeProviderId = id);
+              },
+              itemBuilder: (_) => _providers
+                  .map((c) => PopupMenuItem<String>(
+                        value: c.id,
+                        height: 40,
+                        child: Row(children: [
+                          Icon(Icons.smart_toy_outlined,
+                              size: 15, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text('${c.name} · ${c.model}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12)),
+                          ),
+                        ]),
+                      ))
+                  .toList(),
+              child: Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.45)),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.hub_outlined,
+                      size: 14, color: scheme.onSurfaceVariant),
+                  if (!tight) ...[
+                    const SizedBox(width: 5),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: compact ? 86 : 128),
+                      child: Text(_activeModel(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w600)),
+                    ),
+                    const SizedBox(width: 2),
+                  ] else
+                    const SizedBox(width: 1),
+                  Icon(Icons.expand_more,
+                      size: 15, color: scheme.onSurfaceVariant),
+                ]),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
+          if (work != null) ...[
+            _barIcon(theme,
+                icon: Icons.search,
+                tip: '全局搜索（Ctrl+F）',
+                onTap: () => GlobalSearchDialog.show(context,
+                    store: _store, work: work, onJump: (s, q) {
+                      _jumpToSearch(s, q);
+                    })),
+            if (compact)
+              _barIcon(theme,
+                  icon: Icons.brush_outlined,
+                  tip: style.isEmpty ? '整本文风（未设置）' : '整本文风：$style',
+                  active: style.isNotEmpty,
+                  onTap: () => WorkStyleDialog.show(context,
+                      store: _store, work: work, onChanged: _refresh))
+            else
+              _barButton(theme,
+                  icon: Icons.brush_outlined,
+                  label: style.isEmpty ? '整本文风' : '整本文风 ✓',
+                  active: style.isNotEmpty,
+                  tip: '设置整本文风（全书生效，自动保存）',
+                  onTap: () => WorkStyleDialog.show(context,
+                      store: _store, work: work, onChanged: _refresh)),
+            const SizedBox(width: 4),
+            if (compact)
+              _barIcon(theme,
+                  icon: Icons.fact_check_outlined,
+                  tip: '核验',
+                  active: true,
+                  onTap: () => _showVerify(context, work))
+            else
+              _barButton(theme,
+                  icon: Icons.fact_check_outlined,
+                  label: '核验',
+                  active: true,
+                  tip: '设定一致性核验',
+                  onTap: () => _showVerify(context, work)),
+            const SizedBox(width: 4),
+          ],
+          if (compact)
+            _barIcon(theme,
+                icon: Icons.chat_bubble_outline,
+                tip: '切到日常聊天',
+                onTap: widget.onExit)
+          else
+            _barButton(theme,
+                icon: Icons.chat_bubble_outline,
+                label: '日常聊天',
+                tip: '切到日常聊天模式',
+                onTap: widget.onExit),
+          if (work != null) ...[
+            const SizedBox(width: 2),
+            _moreMenu(theme, work),
+          ],
+        ]);
+      }),
     );
   }
 
   // ---------------- 左侧栏：展开 / 收起
 
   Widget _expandedBar(ThemeData theme, UiConfig cfg, double width) {
-    final left = width * cfg.navPaneRatio;
+    // 左栏（功能）至少 114、右栏（作品）至少 150，避免「世界状态」与作品名被截断
+    final maxLeft = width - 150.0;
+    final left = maxLeft < 106.0
+        ? width * 0.46
+        : (width * cfg.navPaneRatio).clamp(114.0, maxLeft).toDouble();
+    // 作品栏较窄时收起书本图标、缩短副标题，把宽度让给作品名
+    final denseWorks = (width - left) < 158.0;
     final work = _store.activeWork;
     return Row(children: [
       SizedBox(
@@ -590,99 +804,215 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
                     itemBuilder: (_, i) {
                       final w = _store.orderedWorks()[i];
                       final selected = work?.id == w.id;
-                      return ListTile(
-                        dense: true,
-                        selected: selected,
-                        leading: Icon(Icons.book_outlined, size: cfg.iconSize - 1),
-                        title: Text(w.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: cfg.fontSize)),
-                        subtitle: Text('${w.existingWords} 字 · ${w.chapterCount} 章',
-                            style: TextStyle(fontSize: cfg.fontSize - 2)),
-                        trailing: IconButton(
-                          onPressed: () => _store.togglePinned(w),
-                          icon: Icon(
-                              w.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                              size: 15,
-                              color: w.pinned
-                                  ? theme.colorScheme.primary
-                                  : theme.colorScheme.onSurfaceVariant),
-                          tooltip: w.pinned ? '取消置顶' : '置顶这本作品',
+                      final scheme = theme.colorScheme;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        child: Material(
+                          color: selected
+                              ? scheme.primaryContainer.withValues(alpha: 0.75)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(cfg.radius),
+                          child: ListTile(
+                            dense: true,
+                            selected: selected,
+                            contentPadding:
+                                const EdgeInsets.only(left: 8, right: 2),
+                            shape: RoundedRectangleBorder(
+                                borderRadius:
+                                    BorderRadius.circular(cfg.radius)),
+                            leading: denseWorks
+                                ? null
+                                : Icon(Icons.book_outlined,
+                                    size: cfg.iconSize - 2,
+                                    color: selected
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant),
+                            title: Text(w.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: cfg.fontSize,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500)),
+                            subtitle: Text(
+                                denseWorks
+                                    ? '${w.existingWords}字·${w.chapterCount}章'
+                                    : '${w.existingWords} 字 · ${w.chapterCount} 章',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: cfg.fontSize - 2,
+                                    color: selected
+                                        ? scheme.onPrimaryContainer
+                                            .withValues(alpha: 0.8)
+                                        : scheme.onSurfaceVariant)),
+                            trailing: IconButton(
+                              onPressed: () => _store.togglePinned(w),
+                              icon: Icon(
+                                  w.pinned
+                                      ? Icons.push_pin
+                                      : Icons.push_pin_outlined,
+                                  size: 14,
+                                  color: w.pinned
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant),
+                              tooltip: w.pinned ? '取消置顶' : '置顶这本作品',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 26, minHeight: 26),
+                              style: IconButton.styleFrom(
+                                  minimumSize: const Size(26, 26),
+                                  padding: EdgeInsets.zero),
+                            ),
+                            onTap: () => _activate(w.id),
+                          ),
                         ),
-                        onTap: () => _activate(w.id),
                       );
                     },
                   ),
           ),
           const Divider(height: 1),
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.add, size: 16),
-            title: const Text('新建作品', style: TextStyle(fontSize: 11.5)),
-            onTap: () => _showCreate(context),
-          ),
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.input, size: 16),
-            title: const Text('导入旧作品数据', style: TextStyle(fontSize: 11.5)),
-            onTap: () => _importLegacy(context),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+            child: Column(children: [
+              FilledButton.icon(
+                onPressed: () => _showCreate(context),
+                icon: const Icon(Icons.add, size: 15),
+                label: const Text('新建作品',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5)),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(34),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+              ),
+              const SizedBox(height: 6),
+              OutlinedButton.icon(
+                onPressed: () => _importLegacy(context),
+                icon: const Icon(Icons.input, size: 15),
+                label: const Text('导入旧作品数据',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5)),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(34),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+              ),
+            ]),
           ),
         ]),
       ),
     ]);
   }
 
-  Widget _barHeader(ThemeData theme, UiConfig cfg, String title, IconData icon) => SizedBox(
-        height: cfg.headerHeight,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-          child: Row(children: [
-            Icon(icon, size: cfg.iconSize, color: theme.colorScheme.primary),
-            const SizedBox(width: 8),
-            Expanded(
-                child: Text(title,
-                    style: TextStyle(
-                        fontSize: cfg.fontSize + 1, fontWeight: FontWeight.w700))),
-            IconButton(
-              onPressed: () => setState(() => _collapsed = true),
-              icon: Icon(Icons.menu_open, size: cfg.iconSize + 1),
-              tooltip: '收起侧边栏',
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+  Widget _barHeader(ThemeData theme, UiConfig cfg, String title, IconData icon) {
+    final scheme = theme.colorScheme;
+    final h = cfg.headerHeight < 44 ? 44.0 : cfg.headerHeight;
+    return SizedBox(
+      height: h,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        child: Row(children: [
+          Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer.withValues(alpha: 0.7),
+              borderRadius: BorderRadius.circular(7),
             ),
-          ]),
-        ),
-      );
+            child: Icon(icon, size: 14, color: scheme.onPrimaryContainer),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+              child: Text(title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.4,
+                      color: scheme.onSurfaceVariant))),
+          IconButton(
+            onPressed: () => setState(() => _collapsed = true),
+            icon: const Icon(Icons.keyboard_double_arrow_left, size: 16),
+            tooltip: '收起侧边栏',
+            style: IconButton.styleFrom(
+              minimumSize: const Size(28, 28),
+              maximumSize: const Size(28, 28),
+              padding: EdgeInsets.zero,
+              foregroundColor: scheme.onSurfaceVariant,
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  /// 侧栏短标签：完整名「世界状态与事件」在窄导航栏会截断，
+  /// 导航里简写为「世界状态」，tooltip / 页头 / AI 仍显示全名。
+  String _navLabel(String scope) =>
+      scope == 'event' ? '世界状态' : (kWbKindNames[scope] ?? scope);
 
   Widget _scopeRow(ThemeData theme, UiConfig cfg, int i) {
+    final scheme = theme.colorScheme;
     final selected = _page == i;
+    final scope = _wbScopes[i];
+    final name = _navLabel(scope);
+    final fullName = kWbKindNames[scope] ?? scope;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: Material(
-        color: selected ? theme.colorScheme.primaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(cfg.radius),
-        child: InkWell(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: Tooltip(
+        message: fullName,
+        waitDuration: const Duration(milliseconds: 700),
+        child: Material(
+          color: selected
+              ? scheme.primaryContainer.withValues(alpha: 0.85)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(cfg.radius),
-          onTap: () => _goto(i),
-          child: SizedBox(
-            height: cfg.itemHeight,
-            child: Row(children: [
-              const SizedBox(width: 10),
-              Icon(_wbIcons[i],
-                  size: cfg.iconSize,
-                  color: selected
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.onSurfaceVariant),
-              const SizedBox(width: 9),
-              Expanded(
-                  child: Text(kWbKindNames[_wbScopes[i]] ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: cfg.fontSize,
-                          fontWeight: selected ? FontWeight.w600 : FontWeight.normal))),
-            ]),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(cfg.radius),
+            hoverColor: scheme.primary.withValues(alpha: 0.06),
+            onTap: () => _goto(i),
+            child: SizedBox(
+              height: cfg.itemHeight < 38 ? 38 : cfg.itemHeight,
+              child: Row(children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  width: 3,
+                  height: selected ? 18 : 0,
+                  margin: const EdgeInsets.only(left: 3),
+                  decoration: BoxDecoration(
+                      color: scheme.primary,
+                      borderRadius: BorderRadius.circular(2)),
+                ),
+                const SizedBox(width: 5),
+                Icon(_wbIcons[i],
+                    size: (cfg.iconSize - 2).clamp(14.0, 20.0).toDouble(),
+                    color: selected
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Expanded(
+                    child: Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: (cfg.fontSize - 0.5)
+                                .clamp(11.0, 15.0)
+                                .toDouble(),
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurface))),
+                const SizedBox(width: 4),
+              ]),
+            ),
           ),
         ),
       ),

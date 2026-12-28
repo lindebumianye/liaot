@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../chinese_text_menu.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'entities.dart';
 import 'error_text.dart';
 import 'longform.dart';
 import 'longform_models.dart';
+import 'outline_sync_ui.dart';
 import 'step_progress.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'usage_ledger.dart';
@@ -664,6 +666,16 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
       if (mounted) setState(() => _view = 0);
       _snack('${reached ? '生成完成，已达标' : '生成完成，未达标（已按你的选择处理）'}：'
           '$total / $target 字，已写入本章正文');
+      // T5：章节正文里新出现的角色/设定同样走联动（异步、失败不影响已落盘正文）
+      unawaited(OutlineSyncUi.proposeAndConfirm(
+        context,
+        store: widget.store,
+        work: widget.work,
+        beforeText: '',
+        afterText: body,
+        label: '章节正文',
+        onChanged: widget.onChanged,
+      ));
       widget.onChanged();
     } catch (e) {
       final fe = friendlyError(e);
@@ -744,113 +756,240 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
           ),
         ),
       Expanded(
-        child: Row(children: [
-          SizedBox(width: _listWidth, child: _chapterList(theme)),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onHorizontalDragUpdate: (d) => setState(() =>
-                _listWidth = (_listWidth + d.delta.dx).clamp(160.0, 420.0)),
-            onHorizontalDragEnd: (_) async {
-              final sp = await SharedPreferences.getInstance();
-              await sp.setDouble('cw_list_width', _listWidth);
-            },
-            child: MouseRegion(
-              cursor: SystemMouseCursors.resizeLeftRight,
-              child: Container(
-                width: 6,
-                color: theme.dividerColor.withValues(alpha: 0.35),
-                alignment: Alignment.center,
-                child: Icon(Icons.drag_indicator, size: 11,
-                    color: theme.colorScheme.onSurfaceVariant),
+        child: LayoutBuilder(builder: (context, box) {
+          // 章节目录最多占可用宽度的 42%，窗口缩小时优先保证编辑区可读
+          final cap = (box.maxWidth * 0.42).clamp(140.0, 420.0);
+          final listW = _listWidth > cap ? cap : _listWidth;
+          return Row(children: [
+            SizedBox(width: listW, child: _chapterList(theme)),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragUpdate: (d) => setState(() =>
+                  _listWidth = (_listWidth + d.delta.dx).clamp(160.0, 420.0)),
+              onHorizontalDragEnd: (_) async {
+                final sp = await SharedPreferences.getInstance();
+                await sp.setDouble('cw_list_width', _listWidth);
+              },
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeLeftRight,
+                child: Container(
+                  width: 5,
+                  color: theme.dividerColor.withValues(alpha: 0.35),
+                  alignment: Alignment.center,
+                  child: Icon(Icons.drag_indicator, size: 11,
+                      color: theme.colorScheme.onSurfaceVariant),
+                ),
               ),
             ),
-          ),
-          Expanded(child: _rightPane(theme)),
-        ]),
+            Expanded(child: _rightPane(theme)),
+          ]);
+        }),
       ),
     ]);
   }
 
-  Widget _header(ThemeData theme) => Container(
-        padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: theme.dividerColor)),
-        ),
-        child: Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Tooltip(
-                message: '当前作品：${widget.work.title}',
-                child: const Text('章节工作台',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-              ),
-              const SizedBox(height: 2),
-              Text('提炼写作包 → 分步生成 → 校验 → 状态卡；'
-                  '窗口 ${widget.work.contextWindowTokens} tok · 本章目标 $_effectiveTarget 字',
-                  style: TextStyle(fontSize: 10.5,
-                      color: theme.colorScheme.onSurfaceVariant)),
+  Widget _metaChip(ThemeData theme, IconData icon, String text) {
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 11.5, color: scheme.onSurfaceVariant),
+        const SizedBox(width: 4),
+        Text(text,
+            style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurfaceVariant)),
+      ]),
+    );
+  }
+
+  Widget _toolChip(ThemeData theme,
+      {required IconData icon,
+      required String label,
+      required String tip,
+      required VoidCallback? onTap,
+      bool active = false}) {
+    final scheme = theme.colorScheme;
+    final fg = active ? scheme.onPrimaryContainer : scheme.onSurface;
+    return Tooltip(
+      message: tip,
+      child: Material(
+        color: active
+            ? scheme.primaryContainer.withValues(alpha: 0.75)
+            : scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(9),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(9),
+          child: Container(
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                  color: active
+                      ? Colors.transparent
+                      : scheme.outlineVariant.withValues(alpha: 0.45)),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon,
+                  size: 14,
+                  color: active ? scheme.onPrimaryContainer : scheme.onSurfaceVariant),
+              const SizedBox(width: 5),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5, fontWeight: FontWeight.w600, color: fg)),
             ]),
           ),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _preparePacket,
-            icon: const Icon(Icons.layers_outlined, size: 15),
-            label: const Text('提炼写作包', style: TextStyle(fontSize: 11.5)),
+        ),
+      ),
+    );
+  }
+
+  Widget _header(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final titleBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(children: [
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer.withValues(alpha: 0.8),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Icon(Icons.article_outlined,
+                size: 17, color: scheme.onPrimaryContainer),
           ),
-          const SizedBox(width: 6),
-          OutlinedButton.icon(
-            onPressed: _busy
-                ? null
-                : () => AiPanel.show(context,
-                    store: widget.store,
-                    work: widget.work,
-                    scope: 'chapter',
-                    onChanged: widget.onChanged,
-                    onGoChapter: (t) => _goChapterFlow(t)),
-            icon: const Icon(Icons.auto_awesome, size: 15),
-            label: const Text('AI', style: TextStyle(fontSize: 11.5)),
-          ),
-          const SizedBox(width: 6),
-          IconButton(
-            onPressed: _busy ? null : _rewriteSelected,
-            icon: const Icon(Icons.edit_note, size: 17),
-            tooltip: '选中段落改写（续写 / 润色 / 重写 / 扩写）',
-          ),
-          const SizedBox(width: 6),
-          IconButton(
-            onPressed: () => LongformDataDialog.show(context,
-                store: widget.store, work: widget.work, onChanged: widget.onChanged),
-            icon: const Icon(Icons.tune, size: 16),
-            tooltip: '大纲节点 / 伏笔 / 术语 / 约束 / 窗口设置',
-          ),
-          const SizedBox(width: 6),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _editInstruction,
-            icon: Icon(_instruction.isEmpty
-                ? Icons.notes_outlined
-                : Icons.edit_note_outlined, size: 15),
-            label: Text(_instruction.isEmpty ? '本章指令' : '本章指令 ✓',
-                style: const TextStyle(fontSize: 11.5)),
-          ),
-          const SizedBox(width: 6),
-          Tooltip(
-            message: '按当前写作包分 8 步真正写入本章正文：展开节拍 → 分节生成 → '
-                '补写达标 → 合并校验 → 状态卡 → 落盘。没有写作包会自动先提炼；'
-                '生成中上方进度条显示第几步，右边「停止生成」可随时停。',
-            child: FilledButton.icon(
-              onPressed: _busy ? null : _generate,
-              icon: const Icon(Icons.auto_awesome, size: 15),
-              label: Text(_busy ? '生成中…' : '分步生成',
-                  style: const TextStyle(fontSize: 11.5)),
+          const SizedBox(width: 9),
+          Flexible(
+            child: Tooltip(
+              message: '当前作品：${widget.work.title}',
+              child: const Text('章节工作台',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 0.2)),
             ),
           ),
-          if (_busy)
-            IconButton(
-              onPressed: () => _token?.cancel(),
-              icon: const Icon(Icons.stop_circle_outlined, size: 17),
-              tooltip: '停止生成',
-            ),
         ]),
-      );
+        const SizedBox(height: 6),
+        Wrap(spacing: 5, runSpacing: 4, children: [
+          _metaChip(theme, Icons.memory_outlined,
+              '窗口 ${widget.work.contextWindowTokens} tok'),
+          _metaChip(theme, Icons.flag_outlined, '本章目标 $_effectiveTarget 字'),
+        ]),
+      ],
+    );
+
+    final primary = Row(mainAxisSize: MainAxisSize.min, children: [
+      OutlinedButton.icon(
+        onPressed: _busy ? null : _preparePacket,
+        icon: const Icon(Icons.layers_outlined, size: 15),
+        label: const Text('提炼写作包', style: TextStyle(fontSize: 11.5)),
+      ),
+      const SizedBox(width: 8),
+      Tooltip(
+        message: '按当前写作包分 8 步真正写入本章正文：展开节拍 → 分节生成 → '
+            '补写达标 → 合并校验 → 状态卡 → 落盘。没有写作包会自动先提炼；'
+            '生成中上方进度条显示第几步，右边「停止生成」可随时停。',
+        child: FilledButton.icon(
+          onPressed: _busy ? null : _generate,
+          icon: const Icon(Icons.auto_awesome, size: 15),
+          label: Text(_busy ? '生成中…' : '分步生成',
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+        ),
+      ),
+      if (_busy) ...[
+        const SizedBox(width: 6),
+        IconButton(
+          onPressed: () => _token?.cancel(),
+          icon: const Icon(Icons.stop_circle_outlined, size: 18),
+          tooltip: '停止生成',
+          style: IconButton.styleFrom(foregroundColor: scheme.error),
+        ),
+      ],
+    ]);
+
+    final secondary = Row(mainAxisSize: MainAxisSize.min, children: [
+      _toolChip(theme,
+          icon: Icons.auto_awesome_outlined,
+          label: 'AI 助手',
+          tip: '打开本章 AI 对话小窗口（改写 / 续写 / 扩写；长指令自动转分步生成）',
+          onTap: _busy
+              ? null
+              : () => AiPanel.show(context,
+                  store: widget.store,
+                  work: widget.work,
+                  scope: 'chapter',
+                  onChanged: widget.onChanged,
+                  onGoChapter: (t) => _goChapterFlow(t))),
+      const SizedBox(width: 6),
+      _toolChip(theme,
+          icon: _instruction.isEmpty
+              ? Icons.notes_outlined
+              : Icons.edit_note_outlined,
+          label: _instruction.isEmpty ? '本章指令' : '本章指令 ✓',
+          tip: '写「写 3000 字」临时指定目标字数，或补充本章侧重（生成与提炼都会带上）',
+          active: _instruction.isNotEmpty,
+          onTap: _busy ? null : _editInstruction),
+      const SizedBox(width: 6),
+      _toolChip(theme,
+          icon: Icons.edit_note,
+          label: '选中改写',
+          tip: '先在正文里选中一段，再让 AI 续写 / 润色 / 重写 / 扩写（只改这一段）',
+          onTap: _busy ? null : _rewriteSelected),
+      const SizedBox(width: 6),
+      _toolChip(theme,
+          icon: Icons.tune,
+          label: '写作设置',
+          tip: '大纲节点 / 伏笔 / 术语 / 约束 / 上下文窗口设置',
+          onTap: () => LongformDataDialog.show(context,
+              store: widget.store, work: widget.work, onChanged: widget.onChanged)),
+    ]);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        border: Border(
+            bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45))),
+      ),
+      child: LayoutBuilder(builder: (context, box) {
+        final narrow = box.maxWidth < 820;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (narrow) ...[
+              titleBlock,
+              const SizedBox(height: 8),
+              // 极窄时主操作可横向滚动，绝不挤压或被裁掉
+              SingleChildScrollView(
+                  scrollDirection: Axis.horizontal, child: primary),
+            ] else
+              Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+                Expanded(child: titleBlock),
+                const SizedBox(width: 12),
+                primary,
+              ]),
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+                scrollDirection: Axis.horizontal, child: secondary),
+          ],
+        );
+      }),
+    );
+  }
 
   Widget _chapterList(ThemeData theme) => Column(children: [
         Padding(
@@ -890,23 +1029,43 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
                     final target = _effectiveTarget;
                     final status = WordCount.status(words, target);
                     final unsaved = i == _selected && _dirty ? ' · 未保存' : '';
-                    return ListTile(
-                      dense: true,
-                      selected: i == _selected,
-                      title: Text('${i + 1}. ${e.title}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5)),
-                      subtitle: Text(
-                          '$words / $target 字 · $status$unsaved',
-                          style: TextStyle(
-                              fontSize: 10,
-                              color: status == '已完成'
-                                  ? Colors.green
-                                  : status == '未达标'
-                                      ? theme.colorScheme.error
-                                      : theme.colorScheme.onSurfaceVariant)),
-                      onTap: () => _select(i),
+                    final sel = i == _selected;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      child: Material(
+                        color: sel
+                            ? theme.colorScheme.primaryContainer
+                                .withValues(alpha: 0.7)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                        child: ListTile(
+                          dense: true,
+                          selected: sel,
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 0),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9)),
+                          title: Text('${i + 1}. ${e.title}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight:
+                                      sel ? FontWeight.w700 : FontWeight.w500)),
+                          subtitle: Text('$words / $target 字 · $status$unsaved',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  color: status == '已完成'
+                                      ? Colors.green
+                                      : status == '未达标'
+                                          ? theme.colorScheme.error
+                                          : theme.colorScheme.onSurfaceVariant)),
+                          onTap: () => _select(i),
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -914,19 +1073,42 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
       ]);
 
   Widget _rightPane(ThemeData theme) => Column(children: [
-        Row(children: [
-          _tabBtn(theme, 0, '正文编辑', Icons.article_outlined),
-          _tabBtn(theme, 1, '写作包预览', Icons.layers_outlined),
-          _tabBtn(theme, 2, '资料与索引', Icons.storage_outlined),
-          const Spacer(),
-          if (_saveHint.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Text(_saveHint,
-                  style: const TextStyle(fontSize: 10.5, color: Colors.green)),
-            ),
-        ]),
-        const Divider(height: 1),
+        Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerLowest,
+            border: Border(
+                bottom: BorderSide(
+                    color: theme.colorScheme.outlineVariant
+                        .withValues(alpha: 0.45))),
+          ),
+          child: LayoutBuilder(builder: (context, box) {
+            // 面板窄时标签去掉图标，保证三个视图名都完整可见（仍可横向滚动兜底）
+            final compactTabs = box.maxWidth < 360;
+            return Row(children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(children: [
+                    _tabBtn(theme, 0, '正文编辑', Icons.article_outlined,
+                        showIcon: !compactTabs),
+                    _tabBtn(theme, 1, '写作包预览', Icons.layers_outlined,
+                        showIcon: !compactTabs),
+                    _tabBtn(theme, 2, '资料与索引', Icons.storage_outlined,
+                        showIcon: !compactTabs),
+                  ]),
+                ),
+              ),
+              if (_saveHint.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Text(_saveHint,
+                      style: const TextStyle(fontSize: 10.5, color: Colors.green)),
+                ),
+            ]);
+          }),
+        ),
         Expanded(
           // 三个视图常驻，切回来时正文光标与滚动位置不丢
           child: IndexedStack(index: _view, children: [
@@ -937,17 +1119,45 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
         ),
       ]);
 
-  Widget _tabBtn(ThemeData theme, int i, String label, IconData icon) => TextButton.icon(
-        onPressed: () => setState(() => _view = i),
-        icon: Icon(icon, size: 14,
-            color: _view == i ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant),
-        label: Text(label,
-            style: TextStyle(
-                fontSize: 11.5,
-                color: _view == i
-                    ? theme.colorScheme.primary
-                    : theme.colorScheme.onSurfaceVariant)),
-      );
+  Widget _tabBtn(ThemeData theme, int i, String label, IconData icon,
+      {bool showIcon = true}) {
+    final scheme = theme.colorScheme;
+    final active = _view == i;
+    return Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: Material(
+        color: active
+            ? scheme.primaryContainer.withValues(alpha: 0.85)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _view = i),
+          child: Container(
+            height: 28,
+            padding: EdgeInsets.symmetric(horizontal: showIcon ? 9 : 7),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (showIcon) ...[
+                Icon(icon,
+                    size: 14,
+                    color: active
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant),
+                const SizedBox(width: 5),
+              ],
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: active
+                          ? scheme.onPrimaryContainer
+                          : scheme.onSurfaceVariant)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _editorPane(ThemeData theme) {
     if (_current == null) {
@@ -956,37 +1166,70 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-        child: Row(children: [
-          Tooltip(
-            message: _altCount
-                ? '当前显示：含标点字符数。点一下切回「字数（不含标点空白）」'
-                : '当前显示：字数（不含标点空白）。点一下切换「含标点字符数」',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => setState(() => _altCount = !_altCount),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-                child: Text(
-                    '${_current!.title} · '
-                    '${_altCount ? WordCount.chars(_bodyC.text) : WordCount.words(_bodyC.text)}'
-                    '${_altCount ? ' 字符' : ' 字'}'
-                    '${_dirty ? ' · 未保存' : ''}',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+        child: LayoutBuilder(builder: (context, box) {
+          // 窄面板：标题省略、保存按钮收短，保证撤销/重做/复制/保存都可见
+          final compact = box.maxWidth < 380;
+          return Row(children: [
+            Expanded(
+              child: Tooltip(
+                message: _altCount
+                    ? '当前显示：含标点字符数。点一下切回「字数（不含标点空白）」'
+                    : '当前显示：字数（不含标点空白）。点一下切换「含标点字符数」',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => setState(() => _altCount = !_altCount),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: Text(
+                        '${_current!.title} · '
+                        '${_altCount ? WordCount.chars(_bodyC.text) : WordCount.words(_bodyC.text)}'
+                        '${_altCount ? ' 字符' : ' 字'}'
+                        '${_dirty ? ' · 未保存' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700)),
+                  ),
+                ),
               ),
             ),
-          ),
-          const Spacer(),
-          IconButton(onPressed: _undoStep, icon: const Icon(Icons.undo, size: 15), tooltip: '撤销（Ctrl+Z）'),
-          IconButton(onPressed: _redoStep, icon: const Icon(Icons.redo, size: 15), tooltip: '重做（Ctrl+Y）'),
-          IconButton(
-              onPressed: () => copyText(context, _bodyC.text, label: '已复制本章正文'),
-              icon: const Icon(Icons.copy, size: 15),
-              tooltip: '复制本章'),
-          FilledButton.tonalIcon(
-              onPressed: _saveBody,
-              icon: const Icon(Icons.save_outlined, size: 14),
-              label: const Text('保存（Ctrl+S）', style: TextStyle(fontSize: 11))),
-        ]),
+            const SizedBox(width: 4),
+            IconButton(
+                onPressed: _undoStep,
+                icon: const Icon(Icons.undo, size: 15),
+                tooltip: '撤销（Ctrl+Z）',
+                style: IconButton.styleFrom(
+                    minimumSize: const Size(30, 30),
+                    maximumSize: const Size(30, 30),
+                    padding: EdgeInsets.zero)),
+            IconButton(
+                onPressed: _redoStep,
+                icon: const Icon(Icons.redo, size: 15),
+                tooltip: '重做（Ctrl+Y）',
+                style: IconButton.styleFrom(
+                    minimumSize: const Size(30, 30),
+                    maximumSize: const Size(30, 30),
+                    padding: EdgeInsets.zero)),
+            IconButton(
+                onPressed: () => copyText(context, _bodyC.text, label: '已复制本章正文'),
+                icon: const Icon(Icons.copy, size: 15),
+                tooltip: '复制本章',
+                style: IconButton.styleFrom(
+                    minimumSize: const Size(30, 30),
+                    maximumSize: const Size(30, 30),
+                    padding: EdgeInsets.zero)),
+            const SizedBox(width: 2),
+            FilledButton.tonalIcon(
+                onPressed: _saveBody,
+                style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 32)),
+                icon: const Icon(Icons.save_outlined, size: 14),
+                label: Text(compact ? '保存' : '保存（Ctrl+S）',
+                    style: const TextStyle(fontSize: 11))),
+          ]);
+        }),
       ),
       Expanded(
         child: Padding(
@@ -1729,7 +1972,8 @@ class _LongformDataDialogState extends State<LongformDataDialog> {
             '若分开绑定，建议两处用同一个模型以免文风与设定不一致。',
             style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: theme.colorScheme.primary)),
         const SizedBox(height: 6),
-        ...['detail', 'outline', 'chapter', 'character', 'world', 'event', 'verify', 'chapter_generate']
+        ...['detail', 'outline', 'chapter', 'character', 'world', 'event',
+          'verify', 'chapter_generate', 'outline_sync']
             .map((s) => Padding(
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Row(children: [
@@ -1740,7 +1984,9 @@ class _LongformDataDialogState extends State<LongformDataDialog> {
                                 ? '核验'
                                 : s == 'chapter_generate'
                                     ? '章节生成'
-                                    : (kWbKindNames[s] ?? s),
+                                    : s == 'outline_sync'
+                                        ? '大纲联动（抽取设定）'
+                                        : (kWbKindNames[s] ?? s),
                             style: const TextStyle(fontSize: 10.5))),
                     Expanded(
                       child: Text(w.modelByScope[s] ?? '（跟随当前接入点）',

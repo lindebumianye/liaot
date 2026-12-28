@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'entities.dart';
+import 'outline_sync.dart';
 import 'workbench_store.dart';
 
 /// 复制文本并给统一提示。
@@ -438,13 +439,28 @@ class _AiSessionHistoryDialogState extends State<AiSessionHistoryDialog> {
 
 // ---------------------------------------------------------------- 工作台帮助
 
-class WorkbenchHelpDialog extends StatelessWidget {
+class WorkbenchHelpDialog extends StatefulWidget {
   const WorkbenchHelpDialog({super.key});
+
+  @override
+  State<WorkbenchHelpDialog> createState() => _WorkbenchHelpDialogState();
 
   static Future<void> show(BuildContext context) => showDialog<void>(
         context: context,
         builder: (_) => const WorkbenchHelpDialog(),
       );
+}
+
+class _WorkbenchHelpDialogState extends State<WorkbenchHelpDialog> {
+  bool _syncEnabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    OutlineSyncEngine.enabled().then((v) {
+      if (mounted) setState(() => _syncEnabled = v);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -470,6 +486,13 @@ class WorkbenchHelpDialog extends StatelessWidget {
       ['面板与步骤', 'AI 对话小窗口可拖右下角改大小、拖标题栏改位置、双击标题栏最大化，尺寸位置重启后保留；点空白、按 Esc 都不会关闭，只有点右上 × 才关。生成时步骤默认只占一行进度条，点「展开步骤」走浮层查看完整列表，不遮挡正文。'],
       ['章节工作台细节', '章节目录宽度可拖拽并记忆；正文 / 写作包 / 资料三视图切换后光标与滚动位置保留；切页或切作品时若有未保存正文会弹「保存并离开 / 放弃修改 / 留在这里」。顶栏显示当前模式标识，作品全名放在副标题与 tooltip 里。'],
       ['备份', '顶栏备份按钮可导出整本 TXT/MD、备份整个工作台成单个 JSON、从备份恢复。自动保留最近 5 份备份；封面图片是独立文件，不在备份 JSON 内。'],
+      ['大纲与设定联动', '大纲被 AI 改写或长文本扩写后，软件会自动算出新增/改动的段落，'
+          '分块让模型只抽取「新实体 / 状态变化清单」，再由 Dart 校验证据、去重、保护手写字段，'
+          '弹出可勾选的确认框；点「写入所选」才落盘，同一批变更可在 SnackBar 里「撤销本次」。'
+          '只增改、不自动删，联动失败不影响已保存的大纲。'],
+      ['与大纲同步 / 设置', '顶栏「与大纲同步」按钮可全量扫描整篇大纲补漏（手动保存大纲后也会在提示条里给「同步新设定」）。'
+          '本帮助底部的开关可关闭「大纲改完自动提示同步」；关闭后手动按钮仍可用。'
+          '章节正文生成后也会按同样流程提示新设定。联动调用记在请求诊断的「大纲联动」作用域里。'],
       ['密钥边界', 'API Key 只存在本机，App 直连你自己的服务。若要对外分发且由你统一提供额度，需要补一层后端代理把额度 Key 放服务端。'],
     ];
     return AlertDialog(
@@ -477,27 +500,44 @@ class WorkbenchHelpDialog extends StatelessWidget {
       content: SizedBox(
         width: 600,
         height: 500,
-        child: ListView.builder(
-          itemCount: items.length,
-          itemBuilder: (_, i) => Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(items[i][0],
-                        style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: theme.colorScheme.primary)),
-                    const SizedBox(height: 5),
-                    Text(items[i][1],
-                        style: const TextStyle(fontSize: 11.5, height: 1.55)),
-                  ]),
+        child: Column(children: [
+          Expanded(
+            child: ListView.builder(
+              itemCount: items.length,
+              itemBuilder: (_, i) => Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(items[i][0],
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: theme.colorScheme.primary)),
+                        const SizedBox(height: 5),
+                        Text(items[i][1],
+                            style: const TextStyle(fontSize: 11.5, height: 1.55)),
+                      ]),
+                ),
+              ),
             ),
           ),
-        ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            title: const Text('大纲改完自动提示同步设定',
+                style: TextStyle(fontSize: 11.5)),
+            subtitle: const Text('关闭后仍可用顶栏「与大纲同步」手动触发',
+                style: TextStyle(fontSize: 10.5)),
+            value: _syncEnabled,
+            onChanged: (v) async {
+              setState(() => _syncEnabled = v);
+              await OutlineSyncEngine.setEnabled(v);
+            },
+          ),
+        ]),
       ),
       actions: [
         TextButton(

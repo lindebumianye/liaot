@@ -295,6 +295,7 @@ class _DiagnosticsDialogState extends State<DiagnosticsDialog> {
         'verify' => '核验',
         'quick_create' => '想法速成',
         'chapter_generate' => '章节生成',
+        'outline_sync' => '大纲联动',
         _ => kWbKindNames[scope] ?? scope,
       };
 
