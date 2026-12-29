@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import '../llm_client.dart';
 import 'entities.dart';
+import 'context_pack.dart';
+import 'library_store.dart';
 import 'longform_models.dart';
 import 'workbench_store.dart';
 
@@ -68,6 +70,9 @@ class LongTextWriter {
     required int round,
     required String already,
     required String style,
+    String? outlineId,
+    List<LibraryHit> libraryHits = const [],
+    int contextBudgetChars = 4000,
   }) {
     final c = WorkConstraints.from(work.constraints);
     final b = StringBuffer()
@@ -83,6 +88,52 @@ class LongTextWriter {
       ..writeln('════ 整本作品文风 / 硬约束 ════')
       ..write(c.toPromptText());
     if (style.trim().isNotEmpty) b.writeln('整本文风补充：${style.trim()}');
+    // M5：大纲长文本此前完全不带人物卡/世界观/事件/术语/伏笔，是「护道者消失、
+    // 灵石数量前后不一」的直接原因。统一由 ContextPackBuilder 按预算注入。
+    final outId = outlineId ?? work.currentOutlineId;
+    // queryHint 带已有内容：大纲扩写指令常是「扩写到 5000 字」这类不含人名的
+    // 通用话，只用指令去检索会 0 命中人物卡 / 世界观，等于没注入设定。
+    final hint = currentText.trim();
+    final pack = ContextPackBuilder.build(
+      ContextRequest(
+        work: work,
+        scope: scope,
+        instruction: instruction,
+        queryHint: hint.length > 4000 ? hint.substring(0, 4000) : hint,
+        outlineId: outId,
+        includeLibrary: work.libraryEnabled && libraryHits.isNotEmpty,
+        inputBudgetTokens: (contextBudgetChars / 1.6).round(),
+      ),
+      libraryHits: libraryHits,
+      maxSettings: 12,
+      maxForeshadows: 8,
+    );
+    final injected = <String>[];
+    var used = 0;
+    for (final sec in pack.sections) {
+      if (!sec.enabled) continue;
+      if (sec.kind == 'outline' && sec.title.contains('已有内容')) continue;
+      final piece = '──── ${sec.title} [${tierName(sec.tier)}] ────\n${sec.text}';
+      if (used + piece.length > contextBudgetChars) {
+        sec.enabled = false;
+        continue;
+      }
+      injected.add(piece);
+      used += piece.length;
+    }
+    if (injected.isNotEmpty) {
+      b
+        ..writeln('')
+        ..writeln('════ 本作品相关设定（与已有内容、大纲、人物卡保持一致） ════');
+      if (work.libraryEnabled && libraryHits.isNotEmpty) {
+        b.writeln(kLibraryPromptRule);
+      }
+      b
+        ..writeln(injected.join('\n\n'))
+        ..writeln('')
+        ..writeln('引用大纲：《${pack.outlineName}》；事实优先级：'
+            '状态卡 > 大纲节点 > 设定/人物卡 > 引用资料 > 前情片段。');
+    }
     b
       ..writeln('')
       ..writeln('════ 使用者指令 ════')
@@ -126,6 +177,8 @@ class LongTextWriter {
     required ProviderConfig config,
     required CancelToken token,
     required String style,
+    String? outlineId,
+    List<LibraryHit> libraryHits = const [],
     /// 外层传入同一个 StreamMetrics：usage / 输出字数 / 首字时间统一记账。
     required StreamMetrics metrics,
     /// 中断后接着上次继续时，已生成的内容从这里带进来，不重头生成。
@@ -149,6 +202,9 @@ class LongTextWriter {
     final planned = remaining <= 0 ? 1 : (remaining / per).ceil();
     final int rounds = ((planned * 5 + 3) ~/ 4).clamp(1, _maxRounds).toInt();
     final minOk = (effective * 0.9).ceil();
+    if (work.libraryEnabled && libraryHits.isNotEmpty) {
+      onStage('已带入 ${libraryHits.length} 段引用资料与相关设定');
+    }
     final window = work.contextWindowTokens > 0 ? work.contextWindowTokens : 32000;
     final buf = StringBuffer()..write(initialText.trim());
     final log = <String>[];
@@ -180,6 +236,8 @@ class LongTextWriter {
         round: initialText.trim().isEmpty ? round : round + 1,
         already: buf.toString(),
         style: style,
+        outlineId: outlineId,
+        libraryHits: libraryHits,
       );
 
       Future<({String text, int thinkingChars})> streamOnce(

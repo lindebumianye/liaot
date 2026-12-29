@@ -15,6 +15,7 @@ import 'longform_models.dart';
 import 'long_text_writer.dart';
 import 'outline_sync.dart';
 import 'outline_sync_dialog.dart';
+import 'library_store.dart';
 import 'usage_ledger.dart';
 import 'step_progress.dart';
 import 'workbench_store.dart';
@@ -353,6 +354,8 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
   bool _includeUsage = false; // 尝试让服务端返回精确 usage
   bool _disableThinking = false; // 尝试让 thinking 模型跳过思考阶段
   final StepRunner _steps = StepRunner();
+  /// 打开面板时锁定的大纲 id：AI 改写 / 长文本扩写都写回这一本，不受期间切换影响。
+  late final String _outlineId;
   bool _settingsOpen = false;
   StreamMetrics? _metrics;
   // 连接 / 思考阶段的实时反馈：服务端在出 tok 但还没有正文时也要动起来
@@ -368,6 +371,7 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _outlineId = widget.work.currentOutlineId;
     WidgetsBinding.instance.addObserver(this);
     // 整本作品文风：作品级持久化，每次打开小窗口都自动带出，不再是空框。
     _style.text = WorkConstraints.from(widget.work.constraints).style;
@@ -559,6 +563,7 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
     String afterText, {
     required String sessionId,
     String label = '大纲',
+    String? outlineId,
   }) async {
     bool autoOn;
     try {
@@ -578,6 +583,7 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
         token: token,
         sessionId: sessionId,
         sourceLabel: label,
+        outlineId: outlineId ?? _outlineId,
         onStage: (t) {
           if (mounted && OutlineSyncEngine.isCurrent(epoch, token)) {
             _steps.detail('大纲联动：$t');
@@ -638,14 +644,34 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
     }
   }
 
+  /// 资料库片段：作品开启引用且本机资料存在时，本地检索最相关片段（不联网、不调模型）。
+  Future<List<LibraryHit>> _libraryHits(String instruction) async {
+    final w = widget.work;
+    if (!w.libraryEnabled || w.libraryIds.isEmpty) return <LibraryHit>[];
+    try {
+      final lib = LibraryStore();
+      await lib.init();
+      // 指令常是「扩写到 5000 字」这类通用话，拼上当前内容（已有大纲等）再检索，
+      // 否则 2-gram 重合为 0，资料库永远搜不到片段。
+      final scopeText = _currentScopeText().trim();
+      final q = instruction.trim().isEmpty
+          ? scopeText
+          : '${instruction.trim()}\n${scopeText.length > 3000 ? scopeText.substring(0, 3000) : scopeText}';
+      return await lib.search(q, w.libraryIds, maxBlocks: 6, maxChars: 2200);
+    } catch (_) {
+      return <LibraryHit>[];
+    }
+  }
+
   String _currentScopeText() {
     if (widget.scope == 'detail') return widget.work.intro;
-    return widget.work.singleton('outline').field('大纲正文');
+    return (widget.work.outlineById(_outlineId) ?? widget.work.currentOutline())
+        .field('大纲正文');
   }
 
   Future<ChangeSet?> _commitLongText(String text, String sessionId) async {
     if (widget.scope == 'outline') {
-      final o = widget.work.singleton('outline');
+      final o = widget.work.outlineById(_outlineId) ?? widget.work.currentOutline();
       final data = Map<String, dynamic>.from(o.data);
       data['大纲正文'] = text;
       data.putIfAbsent('预计字数', () => widget.work.outlineTargetWords);
@@ -657,7 +683,7 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
         entityId: o.id,
         after: next,
         source: 'ai',
-        summary: 'AI 扩写 / 细化大纲（${WordCount.words(text)} 字）',
+        summary: 'AI 扩写 / 细化大纲《${widget.work.outlineName(_outlineId)}》（${WordCount.words(text)} 字）',
         aiSessionId: sessionId,
       );
     }
@@ -784,6 +810,8 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
         config: cfg,
         token: token,
         style: style,
+        outlineId: _outlineId,
+        libraryHits: await _libraryHits(text),
         metrics: metrics,
         initialText: partial,
         onStage: (t) {
@@ -837,7 +865,9 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
       _steps.finish();
       if (widget.scope == 'outline') {
         unawaited(_triggerOutlineSync(beforeText, res.text,
-            sessionId: session.id));
+            sessionId: session.id,
+            outlineId: _outlineId,
+            label: '大纲《${widget.work.outlineName(_outlineId)}》'));
       }
       widget.onChanged();
       _scrollDown();
@@ -939,6 +969,8 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
         scope: widget.scope,
         userInstruction: text,
         style: _style.text.trim().isEmpty ? null : _style.text.trim(),
+        outlineId: _outlineId,
+        libraryHits: await _libraryHits(text),
       );
       if (resumeFrom != null && resumeFrom.trim().isNotEmpty) {
         _lastPrompt = '${_lastPrompt!}\n\n【上次中断时已生成的部分，请接着继续输出完整 JSON，'
@@ -1076,7 +1108,12 @@ class _AiPanelState extends State<AiPanel> with WidgetsBindingObserver {
           final b = ((c.before?['data'] as Map? ?? {})['大纲正文'] ?? '').toString();
           final a = ((c.after['data'] as Map? ?? {})['大纲正文'] ?? '').toString();
           if (b != a && a.trim().isNotEmpty) {
-            unawaited(_triggerOutlineSync(b, a, sessionId: session.id));
+            unawaited(_triggerOutlineSync(b, a,
+                sessionId: session.id,
+                outlineId: c.entityId,
+                label: c.entityId == null
+                    ? '大纲'
+                    : '大纲《${widget.work.outlineName(c.entityId!)}》'));
             break;
           }
         }

@@ -80,17 +80,33 @@ const List<String> _wbScopes = [
   'outline',
   'chapter',
   'character',
+  'foreshadow',
   'world',
   'event',
+  'library',
 ];
 const List<IconData> _wbIcons = [
   Icons.info_outline,
   Icons.account_tree_outlined,
   Icons.article_outlined,
   Icons.people_alt_outlined,
+  Icons.bookmark_added_outlined,
   Icons.public,
   Icons.timeline,
+  Icons.library_books_outlined,
 ];
+
+/// 非实体页面的中文名（不进 kWbKinds，避免 AI ops 生成/校验把页面当实体）。
+const Map<String, String> _wbPageNames = {
+  'foreshadow': '伏笔',
+  'library': '资料库',
+};
+
+String wbScopeLabel(String scope) =>
+    _wbPageNames[scope] ?? kWbKindNames[scope] ?? scope;
+
+String wbScopeNavLabel(String scope) =>
+    scope == 'event' ? '世界状态' : wbScopeLabel(scope);
 
 class WorkbenchShell extends StatefulWidget {
   final ValueNotifier<UiConfig> config;
@@ -116,6 +132,11 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
   final Map<String, Future<bool> Function()> _guards = {};
   static const _kCollapsed = 'wb_sidebar_collapsed';
   static const _kPage = 'wb_last_page';
+  static const _kPageScope = 'wb_last_page_scope';
+  /// 旧版按 6 项下标存页面；扩到 8 项后用旧映射还原，避免重启跳错页。
+  static const List<String> _legacyScopes = [
+    'detail', 'outline', 'chapter', 'character', 'world', 'event',
+  ];
 
   UiConfig get _cfg => widget.config.value;
 
@@ -134,7 +155,16 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
     if (!mounted) return;
     setState(() {
       _collapsed = sp.getBool(_kCollapsed) ?? false;
-      _page = (sp.getInt(_kPage) ?? 0).clamp(0, _wbScopes.length - 1);
+      final savedScope = sp.getString(_kPageScope);
+      if (savedScope != null && _wbScopes.contains(savedScope)) {
+        _page = _wbScopes.indexOf(savedScope);
+      } else {
+        final legacy = sp.getInt(_kPage) ?? 0;
+        final oldScope = (legacy >= 0 && legacy < _legacyScopes.length)
+            ? _legacyScopes[legacy]
+            : 'detail';
+        _page = _wbScopes.indexOf(oldScope).clamp(0, _wbScopes.length - 1);
+      }
     });
   }
 
@@ -142,6 +172,7 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
     final sp = await SharedPreferences.getInstance();
     await sp.setBool(_kCollapsed, _collapsed);
     await sp.setInt(_kPage, _page);
+    await sp.setString(_kPageScope, _wbScopes[_page]);
   }
 
   String _activeModel() {
@@ -553,7 +584,7 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
 
   Widget _topBar(ThemeData theme, WbWork? work) {
     final scheme = theme.colorScheme;
-    final scopeName = work == null ? '' : (kWbKindNames[_wbScopes[_page]] ?? '');
+    final scopeName = work == null ? '' : wbScopeLabel(_wbScopes[_page]);
     final style = work == null ? '' : WorkConstraints.from(work.constraints).style;
     return Container(
       height: _cfg.headerHeight,
@@ -955,14 +986,14 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
   /// 侧栏短标签：完整名「世界状态与事件」在窄导航栏会截断，
   /// 导航里简写为「世界状态」，tooltip / 页头 / AI 仍显示全名。
   String _navLabel(String scope) =>
-      scope == 'event' ? '世界状态' : (kWbKindNames[scope] ?? scope);
+      wbScopeNavLabel(scope);
 
   Widget _scopeRow(ThemeData theme, UiConfig cfg, int i) {
     final scheme = theme.colorScheme;
     final selected = _page == i;
     final scope = _wbScopes[i];
     final name = _navLabel(scope);
-    final fullName = kWbKindNames[scope] ?? scope;
+    final fullName = wbScopeLabel(scope);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: Tooltip(
@@ -1036,7 +1067,7 @@ class _WorkbenchShellState extends State<WorkbenchShell> {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 2),
           child: Tooltip(
-            message: kWbKindNames[_wbScopes[i]] ?? '',
+            message: wbScopeLabel(_wbScopes[i]),
             child: Material(
               color: _page == i ? theme.colorScheme.primaryContainer : Colors.transparent,
               borderRadius: BorderRadius.circular(cfg.radius),

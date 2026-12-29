@@ -1,3 +1,4 @@
+import 'character_graph.dart';
 import 'dart:convert';
 import 'longform_models.dart';
 
@@ -43,7 +44,7 @@ const Map<String, List<String>> kWbStandardKeys = {
   'world': ['设定名称', '类别', '内容'],
   'event': ['事件名称', '时间', '地点', '内容', '影响'],
   'chapter': ['章节名', '正文', '字数', '状态'],
-  'outline': ['大纲正文', '预计字数'],
+  'outline': ['大纲名', '大纲正文', '预计字数', '起始章', '结束章', '状态'],
   'detail': ['作品名', '作家名', '简介', '封面', '预计全本字数', '大纲预计字数'],
 };
 
@@ -112,6 +113,18 @@ class WbEntity {
 
   /// 取标准字段值（供筛选与本地核验使用，宽松匹配）。
   String field(String key) => (data[key] ?? '').toString().trim();
+
+  /// 章节真实字数（唯一口径，供目录、详情页、作品列表共用）：
+  /// - 正文已落到独立文件（`writeChapterBody` 每次写盘都会重算「字数」）→ 采信「字数」；
+  /// - 正文还在实体里（想法速成 / AI 新建 / 旧数据导入）→ 现场按「正文」统计。
+  /// 绝不直接采信模型自报的「字数」：想法速成常见正文只有百来字却写 2000，
+  /// 曾导致作品列表显示 2000 字而章节里实际只有 110 字。
+  int get chapterWords {
+    if (field('正文文件').isNotEmpty) {
+      return int.tryParse(field('字数')) ?? 0;
+    }
+    return countWords(field('正文'));
+  }
 
   WbEntity copy() => WbEntity(
         id: id,
@@ -452,6 +465,14 @@ class WbWork {
   int contextWindowTokens; // 模型上下文窗口
   int chapterWordTarget; // 单章目标字数
 
+  // ---- 扩展：多大纲 / 资料库引用 / 人物关系 ----
+  /// 当前正在编辑的大纲实体 id；旧数据缺省时取第一本 outline。
+  String currentOutlineId;
+  /// 资料库引用配置：{'enabled': bool, 'ids': [资料 id]}；不存资料正文。
+  Map<String, dynamic> libraryRefs;
+  /// 人物关系（单一数据源；人物卡 data 不存关系）。
+  final List<CharacterRelation> relations;
+
   WbWork({
     required this.id,
     required this.title,
@@ -478,6 +499,9 @@ class WbWork {
     List<Map<String, dynamic>>? packetTemplates,
     int? contextWindowTokens,
     int? chapterWordTarget,
+    String? currentOutlineId,
+    Map<String, dynamic>? libraryRefs,
+    List<CharacterRelation>? relations,
   })  : createdAt = createdAt ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now(),
         entities = entities ?? <String, WbEntity>{},
@@ -494,7 +518,10 @@ class WbWork {
         packetRecords = packetRecords ?? <Map<String, dynamic>>[],
         packetTemplates = packetTemplates ?? <Map<String, dynamic>>[],
         contextWindowTokens = contextWindowTokens ?? 32000,
-        chapterWordTarget = chapterWordTarget ?? 3500;
+        chapterWordTarget = chapterWordTarget ?? 3500,
+        currentOutlineId = currentOutlineId ?? 'outline_main',
+        libraryRefs = libraryRefs ?? <String, dynamic>{'enabled': false, 'ids': <String>[]},
+        relations = relations ?? <CharacterRelation>[];
 
   int get totalTokens =>
       usages.fold<int>(0, (n, u) => n + u.totalTokens);
@@ -515,7 +542,10 @@ class WbWork {
   }
 
   /// 单例实体（详情 / 大纲），不存在则创建空壳。
+  /// 大纲已支持多本：这里的语义是「取当前大纲」，只读调用点天然兼容；
+  /// 所有写入 / 切换 / 回退 / 联动都必须显式用 [currentOutline] 或 [outlineById]。
   WbEntity singleton(String kind) {
+    if (kind == 'outline') return currentOutline();
     for (final e in entities.values) {
       if (e.kind == kind) return e;
     }
@@ -524,17 +554,73 @@ class WbWork {
     return e;
   }
 
+  /// 所有大纲（按 order 再按更新时间）。
+  List<WbEntity> outlineList() => ofKind('outline');
+
+  WbEntity? outlineById(String id) {
+    final e = entities[id];
+    return (e != null && e.kind == 'outline') ? e : null;
+  }
+
+  /// 当前大纲：优先 currentOutlineId，不存在则第一本，再兜底 outline_main 空壳。
+  WbEntity currentOutline() {
+    final cur = outlineById(currentOutlineId);
+    if (cur != null) return cur;
+    final list = outlineList();
+    if (list.isNotEmpty) {
+      // 只修内存指针，不在这里写盘（由 store 的统一写入管线负责）
+      currentOutlineId = list.first.id;
+      return list.first;
+    }
+    return _ensureMainOutline();
+  }
+
+  WbEntity _ensureMainOutline() {
+    final e = WbEntity(id: 'outline_main', kind: 'outline',
+        data: <String, dynamic>{'大纲名': '总大纲', '大纲正文': ''});
+    entities[e.id] = e;
+    currentOutlineId = e.id;
+    return e;
+  }
+
+  String outlineName(String id) {
+    final e = outlineById(id);
+    final n = (e?.data['大纲名'] ?? '').toString().trim();
+    if (n.isNotEmpty) return n;
+    return id == 'outline_main' ? '总大纲' : '大纲';
+  }
+
+  /// 按章选大纲：章节手动绑定 > 覆盖章节命中 > 当前大纲 > 第一本。
+  WbEntity outlineForChapter(int chapterOrder, {WbEntity? chapter}) {
+    if (chapter != null) {
+      final bound = (chapter.data['引用大纲'] ?? '').toString();
+      final e = outlineById(bound);
+      if (e != null) return e;
+    }
+    for (final o in outlineList()) {
+      final st = int.tryParse((o.data['起始章'] ?? '').toString().trim()) ?? 0;
+      final en = int.tryParse((o.data['结束章'] ?? '').toString().trim()) ?? 0;
+      if (st <= 0 || chapterOrder <= 0) continue;
+      final hi = en <= 0 ? st : en;
+      if (chapterOrder >= st && chapterOrder <= hi) return o;
+    }
+    return currentOutline();
+  }
+
+  bool get libraryEnabled => libraryRefs['enabled'] == true;
+
+  List<String> get libraryIds => (libraryRefs['ids'] is List)
+      ? (libraryRefs['ids'] as List).map((e) => e.toString()).toList()
+      : <String>[];
+
   int get chapterCount => ofKind('chapter').length;
   int get characterCount => ofKind('character').length;
 
-  /// 已有字数：章节「正文」或「字数」字段合计。
-  /// 统一口径由 [countWords] 提供（CJK 每字 1 词、ASCII 连续词 1 词、标点不计）；
-  /// 显式「字数」字段优先，兼容旧数据的字符数写法。
+  /// 已有字数：全部章节按真实正文统计（见 [WbEntity.chapterWords]），不再采信 AI 自报字数。
   int get existingWords {
     var n = 0;
     for (final c in ofKind('chapter')) {
-      final explicit = int.tryParse(c.field('字数'));
-      n += explicit ?? countWords(c.field('正文'));
+      n += c.chapterWords;
     }
     return n;
   }
@@ -542,10 +628,10 @@ class WbWork {
   /// 预计全本字数的数值（未设或非法返回 0）。
   int get targetWordCount => int.tryParse(targetWords.trim()) ?? 0;
 
-  /// 章节列表里带「字数」或正文的条目数，用于展示章节完成度。
+  /// 章节列表里真正有正文的条目数，用于展示章节完成度。
+  /// 旧实现只要「字数」能解析成数字（含 '0'、或模型自报的假字数）就算有条目。
   int get chaptersWithText => ofKind('chapter')
-      .where((c) => c.field('正文').trim().isNotEmpty ||
-          int.tryParse(c.field('字数')) != null)
+      .where((c) => c.chapterWords > 0)
       .length;
 
   Map<String, dynamic> toJson() => {
@@ -574,6 +660,9 @@ class WbWork {
         'packetTemplates': packetTemplates,
         'contextWindowTokens': contextWindowTokens,
         'chapterWordTarget': chapterWordTarget,
+        'currentOutlineId': currentOutlineId,
+        'libraryRefs': libraryRefs,
+        'relations': relations.map((e) => e.toJson()).toList(),
       };
 
   factory WbWork.fromJson(Map<String, dynamic> j) => WbWork(
@@ -638,5 +727,10 @@ class WbWork {
         contextWindowTokens:
             (j['contextWindowTokens'] as num?)?.toInt() ?? 32000,
         chapterWordTarget: (j['chapterWordTarget'] as num?)?.toInt() ?? 3500,
+        currentOutlineId: (j['currentOutlineId'] ?? 'outline_main').toString(),
+        libraryRefs: (j['libraryRefs'] is Map)
+            ? Map<String, dynamic>.from(j['libraryRefs'] as Map)
+            : <String, dynamic>{'enabled': false, 'ids': <String>[]},
+        relations: CharacterRelation.listFrom(j['relations']),
       );
 }

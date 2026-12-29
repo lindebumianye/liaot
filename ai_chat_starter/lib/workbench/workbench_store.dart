@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../work.dart' as legacy;
 import '../outline_store.dart' as legacy_outline;
 import 'entities.dart';
+import 'character_graph.dart';
+import 'library_store.dart';
 import 'longform_models.dart';
 import '../provider_store.dart';
 import '../llm_client.dart';
@@ -73,6 +75,8 @@ class WorkbenchStore extends ChangeNotifier {
     _works.clear();
     await for (final e in dir.list(followLinks: false)) {
       if (e is! Directory) continue;
+      // `_library` 等以 _ 开头的目录是资料库/辅助目录，不是作品
+      if (e.path.split(Platform.pathSeparator).last.startsWith('_')) continue;
       await _recoverWorkFile(e);
       final f = File('${e.path}${Platform.pathSeparator}work.json');
       if (!await f.exists()) continue;
@@ -251,6 +255,7 @@ class WorkbenchStore extends ChangeNotifier {
     String source = 'manual',
     String summary = '',
     String? aiSessionId,
+    String? batchId,
   }) async {
     await _ensure();
     if (!kWbKinds.contains(scope)) return null;
@@ -281,6 +286,7 @@ class WorkbenchStore extends ChangeNotifier {
           ? '${kWbKindNames[scope] ?? scope} ${after == null ? '删除' : (before == null ? '新建' : '修改')}'
           : summary,
       aiSessionId: aiSessionId,
+      batchId: batchId,
     );
     w.changes.add(cs);
     w.updatedAt = DateTime.now();
@@ -363,7 +369,9 @@ class WorkbenchStore extends ChangeNotifier {
       w.targetWords = (b['targetWords'] ?? '').toString();
       w.outlineTargetWords = (b['outlineTargetWords'] ?? '').toString();
       if (b['longform'] is Map) {
-        _applyLongformSnapshot(w, Map<String, dynamic>.from(b['longform'] as Map));
+        final lm = Map<String, dynamic>.from(b['longform'] as Map);
+        _applyLongformSnapshot(w, lm,
+            keys: _changedLongformKeys(lm, c.after));
       }
     } else if (c.entityId != null) {
       final eid = c.entityId!;
@@ -736,10 +744,10 @@ class WorkbenchStore extends ChangeNotifier {
     if (w.author.isNotEmpty) b.writeln('作者：${w.author}\n\n');
     if (w.intro.isNotEmpty) b.writeln('${w.intro}\n\n');
     if (w.targetWords.isNotEmpty) b.writeln('预计全本字数：${w.targetWords}\n\n');
-    final o = w.singleton('outline');
-    final ot = (o.data['大纲正文'] ?? '').toString();
-    if (ot.isNotEmpty) {
-      b.writeln(h2('大纲'));
+    for (final o in w.outlineList()) {
+      final ot = (o.data['大纲正文'] ?? '').toString();
+      if (ot.isEmpty) continue;
+      b.writeln(h2('大纲：${w.outlineName(o.id)}'));
       b.writeln('$ot\n\n');
     }
     final chapters = w.ofKind('chapter');
@@ -765,6 +773,16 @@ class WorkbenchStore extends ChangeNotifier {
         b.writeln('');
       }
     }
+    if (markdown && w.foreshadows.isNotEmpty) {
+      b.writeln(h2('伏笔表'));
+      for (final f in w.foreshadows) {
+        b.writeln('- ${f.title}｜${f.status}｜埋于 ${f.plantedChapter.isEmpty ? '—' : f.plantedChapter}'
+            '｜预计 ${f.expectRange.isEmpty ? '—' : f.expectRange}'
+            '｜实际 ${f.resolvedChapter.isEmpty ? '—' : f.resolvedChapter}'
+            '${f.note.isEmpty ? '' : '｜${f.note}'}');
+      }
+      b.writeln('');
+    }
     await File(p).writeAsString(b.toString(), flush: true);
     return p;
   }
@@ -780,7 +798,7 @@ class WorkbenchStore extends ChangeNotifier {
     final p = '${rootDir}${Platform.pathSeparator}工作台备份_$stamp.json';
     await File(p).writeAsString(
       const JsonEncoder.withIndent('  ').convert({
-        'format': 'wb_backup_v3',
+        'format': 'wb_backup_v4',
         'exportedAt': DateTime.now().toIso8601String(),
         'works': _works.map((e) => e.toJson()).toList(),
         // 作品 id → (章节实体 id → 正文)：迁移后的当前正文
@@ -792,6 +810,9 @@ class WorkbenchStore extends ChangeNotifier {
         'chapterFiles': {
           for (final w in _works) w.id: await chapterFileMap(w),
         },
+        // v4：全局资料库（元数据 + 原文；分块可由原文重建）。
+        // v3 备份无此节点，恢复时按缺省跳过，不抛异常。
+        'library': await LibraryStore().backupPayload(),
       }),
       flush: true,
     );
@@ -845,6 +866,15 @@ class WorkbenchStore extends ChangeNotifier {
         await _applyBodyPayload(w, Map<String, dynamic>.from(bodies));
       }
       n++;
+    }
+    // v4 资料库恢复；v3 备份没有 library 节点时按 null 跳过
+    try {
+      await LibraryStore().restorePayload(
+          j['library'] is Map
+              ? Map<String, dynamic>.from(j['library'] as Map)
+              : null);
+    } catch (e) {
+      debugPrint('资料库恢复跳过：$e');
     }
     _works.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     notifyListeners();
@@ -1022,7 +1052,7 @@ class WorkbenchStore extends ChangeNotifier {
           final af = c.after['longform'];
           if (bf is Map && af is Map) {
             final kill = <String>{};
-            for (final key in const ['glossary', 'foreshadows']) {
+            for (final key in const ['glossary', 'foreshadows', 'relations']) {
               final oldIds = (bf[key] as List? ?? [])
                   .whereType<Map>()
                   .map((e) => (e['id'] ?? '').toString())
@@ -1035,10 +1065,60 @@ class WorkbenchStore extends ChangeNotifier {
             w.glossary.removeWhere((g) => kill.contains('glossary:${g.id}'));
             w.foreshadows
                 .removeWhere((f) => kill.contains('foreshadows:${f.id}'));
+            w.relations
+                .removeWhere((r) => kill.contains('relations:${r.id}'));
+            // 被修改（而非新增）的条目恢复到联动/确认前的版本，
+            // 例如「状态卡确认把伏笔标为已回收」要能整批撤销回原状态；
+            // 本批被删掉的旧条目也要补回（如删除人物时清理的相关关系）。
+            void restoreModified<T>(String key, List<T> current,
+                T Function(Map<String, dynamic>) fromJson) {
+              final oldList = (bf[key] as List? ?? []).whereType<Map>().toList();
+              final oldById = <String, Map<String, dynamic>>{};
+              for (final e in oldList) {
+                final m = Map<String, dynamic>.from(e);
+                oldById[(m['id'] ?? '').toString()] = m;
+              }
+              for (var i = 0; i < current.length; i++) {
+                final id = (current[i] as dynamic).id as String;
+                if (kill.contains('$key:$id')) continue;
+                final m = oldById[id];
+                if (m != null) current[i] = fromJson(m);
+              }
+              final afterIds = (af[key] as List? ?? [])
+                  .whereType<Map>()
+                  .map((e) => (e['id'] ?? '').toString())
+                  .toSet();
+              for (final e in oldList) {
+                final id = (e['id'] ?? '').toString();
+                if (id.isEmpty || afterIds.contains(id)) continue;
+                if (current.any((x) => ((x as dynamic).id as String) == id)) {
+                  continue;
+                }
+                current.add(fromJson(Map<String, dynamic>.from(e)));
+              }
+            }
+            restoreModified<GlossaryEntry>('glossary', w.glossary, GlossaryEntry.fromJson);
+            restoreModified<Foreshadow>('foreshadows', w.foreshadows, Foreshadow.fromJson);
+            restoreModified<CharacterRelation>('relations', w.relations, CharacterRelation.fromJson);
+            // 条目型之外的键（节点归属 / 当前大纲 / 资料引用 / 约束等）按差异恢复。
+            // 例如「删除大纲」批次：节点 outlineId 被置空、currentOutlineId 改指别本，
+            // 一次「撤销这一批」必须把这些一起还原，而不是只恢复实体。
+            final bfMap = Map<String, dynamic>.from(bf);
+            final diff = _changedLongformKeys(
+                bfMap, <String, dynamic>{'longform': af});
+            if (diff != null && diff.isNotEmpty) {
+              const itemKeys = {'glossary', 'foreshadows', 'relations'};
+              final rest = diff.where((k) => !itemKeys.contains(k)).toSet();
+              if (rest.isNotEmpty) {
+                _applyLongformSnapshot(w, bfMap, keys: rest);
+              }
+            }
           }
         } else if (c.scope == 'work') {
           final b = target == null ? null : target['longform'];
-          _applyLongformSnapshot(w, b is Map ? Map<String, dynamic>.from(b) : null);
+          final lm = b is Map ? Map<String, dynamic>.from(b) : null;
+          _applyLongformSnapshot(w, lm,
+              keys: lm == null ? null : _changedLongformKeys(lm, c.after));
         } else if (c.entityId != null) {
           final eid = c.entityId!;
           if (target == null) {
@@ -1094,34 +1174,234 @@ class WorkbenchStore extends ChangeNotifier {
         'modelByScope': w.modelByScope,
         'contextWindowTokens': w.contextWindowTokens,
         'chapterWordTarget': w.chapterWordTarget,
+        'currentOutlineId': w.currentOutlineId,
+        'libraryRefs': Map<String, dynamic>.from(w.libraryRefs),
+        'relations': CharacterRelation.listToJson(w.relations),
       };
 
-  static void _applyLongformSnapshot(WbWork w, Map<String, dynamic>? j) {
+  /// 恢复长篇快照。[keys] 非空时只恢复这些键，避免「回退一条伏笔」把之后
+  /// 切换的当前大纲 / 资料引用 / 人物关系一起回滚（快照本身已含这些字段）。
+  static void _applyLongformSnapshot(WbWork w, Map<String, dynamic>? j,
+      {Set<String>? keys}) {
     if (j == null) return;
-    w.outlineNodes
-      ..clear()
-      ..addAll(OutlineNode.listFrom(j['outlineNodes']));
-    w.stateCards
-      ..clear()
-      ..addAll(StateCard.listFrom(j['stateCards']));
-    w.foreshadows
-      ..clear()
-      ..addAll(Foreshadow.listFrom(j['foreshadows']));
-    w.glossary
-      ..clear()
-      ..addAll(GlossaryEntry.listFrom(j['glossary']));
-    w.constraints = (j['constraints'] is Map)
-        ? Map<String, dynamic>.from(j['constraints'] as Map)
-        : <String, dynamic>{};
-    w.modelByScope
-      ..clear()
-      ..addAll((j['modelByScope'] is Map)
-          ? (j['modelByScope'] as Map)
-              .map((k, v) => MapEntry(k.toString(), v.toString()))
-          : <String, String>{});
-    w.contextWindowTokens =
-        (j['contextWindowTokens'] as num?)?.toInt() ?? 32000;
-    w.chapterWordTarget = (j['chapterWordTarget'] as num?)?.toInt() ?? 3500;
+    bool has(String k) => keys == null || keys.contains(k);
+    if (has('outlineNodes')) {
+      w.outlineNodes
+        ..clear()
+        ..addAll(OutlineNode.listFrom(j['outlineNodes']));
+    }
+    if (has('stateCards')) {
+      w.stateCards
+        ..clear()
+        ..addAll(StateCard.listFrom(j['stateCards']));
+    }
+    if (has('foreshadows')) {
+      w.foreshadows
+        ..clear()
+        ..addAll(Foreshadow.listFrom(j['foreshadows']));
+    }
+    if (has('glossary')) {
+      w.glossary
+        ..clear()
+        ..addAll(GlossaryEntry.listFrom(j['glossary']));
+    }
+    if (has('constraints')) {
+      w.constraints = (j['constraints'] is Map)
+          ? Map<String, dynamic>.from(j['constraints'] as Map)
+          : <String, dynamic>{};
+    }
+    if (has('modelByScope')) {
+      w.modelByScope
+        ..clear()
+        ..addAll((j['modelByScope'] is Map)
+            ? (j['modelByScope'] as Map)
+                .map((k, v) => MapEntry(k.toString(), v.toString()))
+            : <String, String>{});
+    }
+    if (has('contextWindowTokens')) {
+      w.contextWindowTokens =
+          (j['contextWindowTokens'] as num?)?.toInt() ?? 32000;
+    }
+    if (has('chapterWordTarget')) {
+      w.chapterWordTarget = (j['chapterWordTarget'] as num?)?.toInt() ?? 3500;
+    }
+    if (has('currentOutlineId')) {
+      w.currentOutlineId =
+          (j['currentOutlineId'] ?? w.currentOutlineId).toString();
+    }
+    if (has('libraryRefs') && j['libraryRefs'] is Map) {
+      w.libraryRefs = Map<String, dynamic>.from(j['libraryRefs'] as Map);
+    }
+    // 旧快照无 relations 时不改动现有关系，避免误清空
+    if (has('relations') && j['relations'] is List) {
+      w.relations
+        ..clear()
+        ..addAll(CharacterRelation.listFrom(j['relations']));
+    }
+  }
+
+  /// JSON 深等价（快照值均为可序列化结构，且由同一函数生成、键序一致）。
+  static bool _jsonSame(Object? a, Object? b) {
+    try {
+      return jsonEncode(a) == jsonEncode(b);
+    } catch (_) {
+      return a == b;
+    }
+  }
+
+  /// 一条 work 变更究竟动过快照里的哪些键：只回退这些键，不碰用户之后的其它改动。
+  static Set<String>? _changedLongformKeys(
+      Map<String, dynamic> beforeLongform, Map<String, dynamic> after) {
+    final am = after['longform'];
+    if (am is! Map) return null; // 旧记录没有 after 快照，按整体恢复兼容
+    final a = Map<String, dynamic>.from(am);
+    final keys = <String>{};
+    for (final k in beforeLongform.keys) {
+      if (!_jsonSame(beforeLongform[k], a[k])) keys.add(k.toString());
+    }
+    for (final k in a.keys) {
+      if (!beforeLongform.containsKey(k)) keys.add(k.toString());
+    }
+    return keys;
+  }
+
+  // ---------------------------------------------------------------- 多大纲 / 资料引用 / 关系
+
+  /// 切换当前大纲（只改指针，记 ChangeSet 可回退）。
+  Future<void> setCurrentOutline(WbWork w, String outlineId) async {
+    final before = longformSnapshot(w);
+    w.currentOutlineId = outlineId;
+    await persistWorkWithChange(w, before, '切换当前大纲为《${w.outlineName(outlineId)}》');
+  }
+
+  /// 新建大纲：空白 / 复制当前；返回新实体 id。
+  Future<String> createOutline(WbWork w,
+      {required String name, String fromId = '', int start = 0, int end = 0}) async {
+    final id = 'outline_${DateTime.now().microsecondsSinceEpoch}';
+    final data = <String, dynamic>{
+      '大纲名': name,
+      '大纲正文': '',
+      '预计字数': w.outlineTargetWords,
+      '起始章': start > 0 ? '$start' : '',
+      '结束章': end > 0 ? '$end' : '',
+      '状态': '进行中',
+    };
+    if (fromId.isNotEmpty) {
+      final src = w.outlineById(fromId);
+      if (src != null) data['大纲正文'] = (src.data['大纲正文'] ?? '').toString();
+    }
+    final e = WbEntity(
+        id: id, kind: 'outline', order: w.outlineList().length, data: data);
+    // 先记「新建实体」的 ChangeSet（before=null → 回退即删除），
+    // 再单独记一次「切换当前大纲」，两条各自干净可回退。
+    await applyEntityChange(w, scope: 'outline', entityId: id,
+        after: e.copy().toJson(),
+        summary: '新建大纲《$name》${fromId.isEmpty ? '' : '（复制自《${w.outlineName(fromId)}》）'}');
+    final before = longformSnapshot(w);
+    w.currentOutlineId = id;
+    await persistWorkWithChange(w, before, '设为当前大纲《$name》');
+    return id;
+  }
+
+  /// 重命名 / 改覆盖章节 / 改状态（id 不变，绑定不断）。
+  Future<void> updateOutlineMeta(WbWork w, String id,
+      {String? name, int? start, int? end, String? status}) async {
+    final e = w.outlineById(id);
+    if (e == null) return;
+    final next = e.copy().toJson();
+    final data = Map<String, dynamic>.from(next['data'] as Map? ?? {});
+    if (name != null) data['大纲名'] = name;
+    if (start != null) data['起始章'] = start > 0 ? '$start' : '';
+    if (end != null) data['结束章'] = end > 0 ? '$end' : '';
+    if (status != null) data['状态'] = status;
+    next['data'] = data;
+    await applyEntityChange(w,
+        scope: 'outline', entityId: id, after: next, summary: '修改大纲《${w.outlineName(id)}》设置');
+  }
+
+  /// 删除大纲：至少保留一本；解除章节绑定与节点归属，同一批写入可撤销。
+  Future<bool> deleteOutline(WbWork w, String id) async {
+    if (w.outlineList().length <= 1) return false;
+    final before = longformSnapshot(w);
+    final name = w.outlineName(id);
+    final batchId = 'outline_del_${DateTime.now().microsecondsSinceEpoch}';
+    // 实体删除走 applyEntityChange（记 ChangeSet）
+    await applyEntityChange(w,
+        scope: 'outline', entityId: id, after: null,
+        batchId: batchId, summary: '删除大纲《$name》');
+    for (final c in w.ofKind('chapter')) {
+      if ((c.data['引用大纲'] ?? '').toString() == id) {
+        final next = c.copy().toJson();
+        final data = Map<String, dynamic>.from(next['data'] as Map? ?? {});
+        data.remove('引用大纲');
+        next['data'] = data;
+        await applyEntityChange(w,
+            scope: 'chapter', entityId: c.id, after: next,
+            batchId: batchId, summary: '解除《$name》的章节绑定');
+      }
+    }
+    for (final n in w.outlineNodes) {
+      if (n.outlineId == id) n.outlineId = '';
+    }
+    if (w.currentOutlineId == id) w.currentOutlineId = w.outlineList().first.id;
+    await persistWorkWithChange(w, before, '删除大纲《$name》后的归属清理',
+        batchId: batchId);
+    return true;
+  }
+
+  /// 设置资料库引用（开关 + 选中 id 列表），走 ChangeSet 可回退。
+  Future<void> setLibraryRefs(WbWork w, bool enabled, List<String> ids) async {
+    final before = longformSnapshot(w);
+    w.libraryRefs = <String, dynamic>{'enabled': enabled, 'ids': ids};
+    await persistWorkWithChange(w, before, '设置引用资料库（${ids.length} 份）');
+  }
+
+  /// 关系写入统一走 longformSnapshot 快照（scope='work'），撤销链路现成。
+  /// 传 [batchId] 可与同一次操作的实体删除等变更并成一批，一起整批撤销。
+  Future<void> applyRelationChange(WbWork w, String summary,
+      void Function(List<CharacterRelation>) mutate,
+      {String? batchId}) async {
+    final before = longformSnapshot(w);
+    mutate(w.relations);
+    await persistWorkWithChange(w, before, summary, batchId: batchId);
+  }
+
+  /// 章节生成后「状态卡伏笔变动」确认写入：一次写盘、一条带 batchId 的 ChangeSet，
+  /// 可在变更历史里整批撤销。取消则什么都不改。
+  Future<bool> applyForeshadowBatch(
+    WbWork w, {
+    required List<Foreshadow> added,
+    required Map<String, String> resolved, // 伏笔 id -> 实际回收章
+    required String summary,
+  }) async {
+    if (added.isEmpty && resolved.isEmpty) return false;
+    final before = longformSnapshot(w);
+    final stamp = DateTime.now().toIso8601String();
+    for (final f in added) {
+      f.status = '已埋';
+      f.updatedAt = stamp;
+      w.foreshadows.add(f);
+    }
+    for (final e in resolved.entries) {
+      for (final f in w.foreshadows) {
+        if (f.id != e.key) continue;
+        f.status = '已回收';
+        f.resolvedChapter = e.value;
+        f.updatedAt = stamp;
+      }
+    }
+    await persistWorkWithChange(w, before, summary,
+        source: 'ai',
+        batchId: 'fs_${DateTime.now().microsecondsSinceEpoch}');
+    return true;
+  }
+
+  /// 本机缺失的引用资料数量（换机/恢复备份后提示用）。
+  Future<int> missingLibraryCount(WbWork w) async {
+    if (!w.libraryEnabled || w.libraryIds.isEmpty) return 0;
+    final lib = LibraryStore();
+    await lib.init();
+    return lib.missingRefs(w.libraryIds).length;
   }
 
   /// 整本作品文风：写进作品级约束，AI 面板与章节生成共用，可回退。
@@ -1144,7 +1424,7 @@ class WorkbenchStore extends ChangeNotifier {
   /// 记录一次可回退的长篇配置修改：调用前先取快照，改完内存后调用。
   Future<void> persistWorkWithChange(
       WbWork w, Map<String, dynamic> before, String summary,
-      {String source = 'manual'}) async {
+      {String source = 'manual', String? batchId, String? aiSessionId}) async {
     final cs = ChangeSet(
       id: _newId(),
       workId: w.id,
@@ -1154,6 +1434,8 @@ class WorkbenchStore extends ChangeNotifier {
       after: {'longform': longformSnapshot(w)},
       source: source,
       summary: summary,
+      batchId: batchId,
+      aiSessionId: aiSessionId,
     );
     w.changes.add(cs);
     await persistWork(w);

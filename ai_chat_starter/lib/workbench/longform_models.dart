@@ -36,6 +36,8 @@ class OutlineNode {
   int rangeStart; // 对应起始章序（0 = 未设）
   int rangeEnd; // 对应结束章序
   String status; // 未写 / 进行中 / 已写 / 已废弃
+  /// 属于哪本大纲；空串 = 未归属/通用（旧数据原样保留）。
+  String outlineId;
   int wordTarget;
   int version;
   final List<String> characterIds;
@@ -55,6 +57,7 @@ class OutlineNode {
     this.rangeStart = 0,
     this.rangeEnd = 0,
     this.status = '未写',
+    this.outlineId = '',
     this.wordTarget = 0,
     this.version = 1,
     List<String>? characterIds,
@@ -85,6 +88,7 @@ class OutlineNode {
         'rangeStart': rangeStart,
         'rangeEnd': rangeEnd,
         'status': status,
+        'outlineId': outlineId,
         'wordTarget': wordTarget,
         'version': version,
         'characterIds': characterIds,
@@ -105,6 +109,7 @@ class OutlineNode {
         rangeStart: (j['rangeStart'] as num?)?.toInt() ?? 0,
         rangeEnd: (j['rangeEnd'] as num?)?.toInt() ?? 0,
         status: (j['status'] ?? '未写').toString(),
+        outlineId: (j['outlineId'] ?? '').toString(),
         wordTarget: (j['wordTarget'] as num?)?.toInt() ?? 0,
         version: (j['version'] as num?)?.toInt() ?? 1,
         characterIds: _strList(j['characterIds']),
@@ -199,6 +204,8 @@ class Foreshadow {
   String expectRange; // 预计回收范围，如 '第 300-320 章'
   String status; // 已埋 / 待回收 / 已回收 / 已废弃
   String note;
+  String resolvedChapter; // 实际回收章，可空
+  String updatedAt; // ISO 时间，可空
   final List<String> nodeIds;
 
   Foreshadow({
@@ -208,6 +215,8 @@ class Foreshadow {
     this.expectRange = '',
     this.status = '已埋',
     this.note = '',
+    this.resolvedChapter = '',
+    this.updatedAt = '',
     List<String>? nodeIds,
   }) : nodeIds = nodeIds ?? <String>[];
 
@@ -218,6 +227,8 @@ class Foreshadow {
         'expectRange': expectRange,
         'status': status,
         'note': note,
+        'resolvedChapter': resolvedChapter,
+        'updatedAt': updatedAt,
         'nodeIds': nodeIds,
       };
 
@@ -228,6 +239,8 @@ class Foreshadow {
         expectRange: (j['expectRange'] ?? '').toString(),
         status: (j['status'] ?? '已埋').toString(),
         note: (j['note'] ?? '').toString(),
+        resolvedChapter: (j['resolvedChapter'] ?? '').toString(),
+        updatedAt: (j['updatedAt'] ?? '').toString(),
         nodeIds: _strList(j['nodeIds']),
       );
 
@@ -397,6 +410,9 @@ class ChapterPacket {
   int wordTarget;
   final List<String> droppedTitles;
   String note;
+  /// 本章写作包引用的是哪本大纲（多大纲留档；旧写作包为空串）。
+  final String outlineId;
+  final String outlineName;
 
   ChapterPacket({
     required this.id,
@@ -413,6 +429,8 @@ class ChapterPacket {
     this.wordTarget = 3500,
     List<String>? droppedTitles,
     this.note = '',
+    this.outlineId = '',
+    this.outlineName = '',
   })  : at = at ?? DateTime.now(),
         sections = sections ?? <PacketSection>[],
         droppedTitles = droppedTitles ?? <String>[];
@@ -480,6 +498,8 @@ class ChapterPacket {
         'wordTarget': wordTarget,
         'droppedTitles': droppedTitles,
         'note': note,
+        'outlineId': outlineId,
+        'outlineName': outlineName,
       };
 
   factory ChapterPacket.fromJson(Map<String, dynamic> j) => ChapterPacket(
@@ -502,6 +522,8 @@ class ChapterPacket {
         wordTarget: (j['wordTarget'] as num?)?.toInt() ?? 3500,
         droppedTitles: _strList(j['droppedTitles']),
         note: (j['note'] ?? '').toString(),
+        outlineId: (j['outlineId'] ?? '').toString(),
+        outlineName: (j['outlineName'] ?? '').toString(),
       );
 
   /// 留档用：紧凑摘要，不重复存全文。

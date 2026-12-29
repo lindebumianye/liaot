@@ -15,6 +15,11 @@ import 'extras.dart';
 import 'basics.dart';
 import 'chapter_workspace.dart';
 import 'outline_sync_ui.dart';
+import 'library_store.dart';
+import 'character_graph.dart';
+import 'relation_graph.dart';
+import 'foreshadow_page.dart';
+import 'library_page.dart';
 import 'work_style.dart';
 
 /// 守卫登记器：scope + guard 实例；unregister 时按实例身份移除。
@@ -70,12 +75,25 @@ class WbPageRouter extends StatelessWidget {
             saveSignal: saveSignal);
       case 'outline':
         return WbOutlinePage(
+            key: ValueKey('outline_${work.currentOutlineId}'),
             store: store,
             work: work,
             onChanged: onChanged,
             saveSignal: saveSignal,
             onNeedProvider: onNeedProvider,
             registerGuard: registerGuard,
+            ui: ui);
+      case 'foreshadow':
+        return ForeshadowPage(
+            store: store,
+            work: work,
+            onChanged: onChanged,
+            ui: ui);
+      case 'library':
+        return LibraryPage(
+            store: store,
+            work: work,
+            onChanged: onChanged,
             ui: ui);
       default:
         return WbEntityListPage(
@@ -99,6 +117,8 @@ class WbPageHeader extends StatelessWidget {
   final String hint;
   final VoidCallback? onNeedProvider;
   final UiConfig ui;
+  /// 非实体页面（伏笔 / 资料库等）可传中文标题，避免显示英文 scope。
+  final String? title;
   const WbPageHeader({
     super.key,
     required this.work,
@@ -108,6 +128,7 @@ class WbPageHeader extends StatelessWidget {
     required this.hint,
     this.onNeedProvider,
     required this.ui,
+    this.title,
   });
 
   @override
@@ -121,7 +142,7 @@ class WbPageHeader extends StatelessWidget {
       child: Row(children: [
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${kWbKindNames[scope] ?? scope} · ${work.title}',
+            Text('${title ?? (kWbKindNames[scope] ?? scope)} · ${work.title}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: wbFont(ui, 17), fontWeight: FontWeight.w700)),
@@ -226,11 +247,17 @@ class _WbDetailPageState extends State<WbDetailPage> {
         'coverPath': _cover.text,
       };
   late Map<String, String> _editBaseline;
+  final LibraryStore _lib = LibraryStore();
+  bool _libReady = false;
 
   @override
   void initState() {
     super.initState();
     _sync();
+    _lib.init().then((_) {
+      if (mounted) setState(() => _libReady = true);
+    });
+    LibraryStore.revision.addListener(_onLibraryChanged);
     _editBaseline = _baseline();
     widget.store.addListener(_onStoreChanged);
     widget.saveSignal?.addListener(_onSaveSignal);
@@ -253,6 +280,13 @@ class _WbDetailPageState extends State<WbDetailPage> {
     _target = TextEditingController(text: w.targetWords);
     _outlineTarget = TextEditingController(text: w.outlineTargetWords);
     _cover = TextEditingController(text: w.coverPath);
+  }
+
+  /// 资料库页导入 / 删除 / 改名后，已打开的详情页也要看到最新资料名与缺失状态。
+  void _onLibraryChanged() {
+    _lib.init().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   /// Ctrl+S：仅在编辑态保存详情；非编辑态本来就没有待保存内容。
@@ -420,6 +454,7 @@ class _WbDetailPageState extends State<WbDetailPage> {
   void dispose() {
     widget.saveSignal?.removeListener(_onSaveSignal);
     widget.store.removeListener(_onStoreChanged);
+    LibraryStore.revision.removeListener(_onLibraryChanged);
     _disposeControllers();
     super.dispose();
   }
@@ -633,7 +668,162 @@ class _WbDetailPageState extends State<WbDetailPage> {
                   : WorkConstraints.from(w.constraints).style),
         ),
       ]),
+      const SizedBox(height: 12),
+      _libraryRefCard(theme),
     ]);
+  }
+
+  /// 引用资料库：开关 + 多选，作品只存引用配置（不存资料正文）。
+  Widget _libraryRefCard(ThemeData theme) {
+    final w = widget.work;
+    final ids = w.libraryIds;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.library_books_outlined, size: 16,
+                color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            const Expanded(
+                child: Text('引用资料库',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700))),
+            Switch(
+              value: w.libraryEnabled,
+              onChanged: (v) async {
+                if (v && ids.isEmpty) {
+                  _snack('先点「选择资料」勾选要引用的资料');
+                  return;
+                }
+                await widget.store.setLibraryRefs(w, v, ids);
+                widget.onChanged();
+                if (mounted) setState(() {});
+              },
+            ),
+          ]),
+          Text('已选 ${ids.length} 份 · 生成时只把最相关的片段交给模型，不会发送整本资料；'
+              '片段在写作包预览里可见',
+              style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant)),
+          if (ids.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: _libReady
+                  ? Wrap(
+                      spacing: 6,
+                      children: ids.map((id) {
+                        final it = _lib.byId(id);
+                        return InputChip(
+                          label: Text(it?.title ?? '缺失资料',
+                              style: const TextStyle(fontSize: 10.5)),
+                          onDeleted: () async {
+                            final next = List<String>.from(ids)..remove(id);
+                            await widget.store.setLibraryRefs(
+                                w, w.libraryEnabled && next.isNotEmpty, next);
+                            widget.onChanged();
+                            if (mounted) setState(() {});
+                          },
+                        );
+                      }).toList(),
+                    )
+                  : const Text('正在读取资料名称…',
+                      style: TextStyle(fontSize: 10.5)),
+            ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: _selectLibrary,
+            icon: const Icon(Icons.playlist_add_check_outlined, size: 15),
+            label: const Text('选择资料', style: TextStyle(fontSize: 11.5)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _selectLibrary() async {
+    await _lib.init();
+    if (!mounted) return;
+    final lib = _lib;
+    final w = widget.work;
+    final selected = <String>{...w.libraryIds};
+    final q = TextEditingController();
+    try {
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
+        return AlertDialog(
+          title: const Text('选择要引用的资料', style: TextStyle(fontSize: 15)),
+          content: SizedBox(
+            width: 480,
+            height: 380,
+            child: Column(children: [
+              TextField(
+                  contextMenuBuilder: ChineseTextMenu.builder(),
+                  controller: q,
+                  decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: '搜索资料名 / 标签',
+                      border: OutlineInputBorder()),
+                  onChanged: (_) => setLocal(() {})),
+              Row(children: [
+                TextButton(
+                    onPressed: () => setLocal(
+                        () => selected.addAll(lib.items.map((e) => e.id))),
+                    child: const Text('全选')),
+                TextButton(
+                    onPressed: () => setLocal(() => selected.clear()),
+                    child: const Text('清空')),
+              ]),
+              Expanded(
+                child: ListView(
+                  children: lib.items
+                      .where((e) => q.text.trim().isEmpty ||
+                          ('${e.title} ${e.tags.join(' ')}')
+                              .toLowerCase()
+                              .contains(q.text.trim().toLowerCase()))
+                      .map((e) => CheckboxListTile(
+                            dense: true,
+                            value: selected.contains(e.id),
+                            onChanged: (v) => setLocal(() {
+                              if (v == true) {
+                                selected.add(e.id);
+                              } else {
+                                selected.remove(e.id);
+                              }
+                            }),
+                            title: Text(e.title, style: const TextStyle(fontSize: 12)),
+                            subtitle: Text('${e.chars} 字 · ${e.chunkCount} 块',
+                                style: const TextStyle(fontSize: 10.5)),
+                          ))
+                      .toList(),
+                ),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确定')),
+          ],
+        );
+      }),
+    );
+    if (ok != true || !mounted) return;
+    final ids = lib.items
+        .where((e) => selected.contains(e.id))
+        .map((e) => e.id)
+        .toList();
+    await widget.store.setLibraryRefs(w, w.libraryEnabled && ids.isNotEmpty, ids);
+    widget.onChanged();
+    if (mounted) setState(() {});
+    } finally {
+      q.dispose();
+    }
+  }
+
+  void _snack(String t) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(t), duration: const Duration(seconds: 3)));
   }
 
   /// 整本作品文风：与顶栏 / 页面头部同一个设置弹窗。
@@ -765,12 +955,20 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
   bool _saving = false;
   String _saveHint = '';
   Timer? _hintTimer;
+  /// 本页绑定的大纲实体 id（切换大纲时由 WbPageRouter 的 ValueKey 重建页面）。
+  late final String _outlineId;
 
-  String get _storedText => (widget.work.singleton('outline').data['大纲正文'] ?? '').toString();
+  WbEntity get _outline =>
+      widget.work.outlineById(_outlineId) ?? widget.work.currentOutline();
+
+  String get _outlineName => widget.work.outlineName(_outlineId);
+
+  String get _storedText => (_outline.data['大纲正文'] ?? '').toString();
 
   @override
   void initState() {
     super.initState();
+    _outlineId = widget.work.currentOutlineId;
     _baseText = _storedText;
     _undo = TextUndoStack(_baseText);
     _text = TextEditingController(text: _baseText);
@@ -961,7 +1159,7 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
     }
 
     final afterText = _text.text;
-    final o = widget.work.singleton('outline');
+    final o = _outline;
     // 以最新数据为基底，只改「大纲正文」，AI 新增的其它字段原样保留
     final data = Map<String, dynamic>.from(o.data);
     data['大纲正文'] = _text.text;
@@ -974,7 +1172,7 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
       scope: 'outline',
       entityId: o.id,
       after: next,
-      summary: '手动修改大纲',
+      summary: '手动修改大纲《$_outlineName》',
     );
     if (!mounted) return;
     setState(() {
@@ -1004,7 +1202,8 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
             work: widget.work,
             beforeText: beforeText,
             afterText: afterText,
-            label: '大纲（手动保存）',
+            label: '大纲《$_outlineName》（手动保存）',
+            outlineId: _outlineId,
             manual: true,
             onChanged: widget.onChanged,
           ),
@@ -1013,9 +1212,259 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
     }
   }
 
+  /// 大纲切换条：总纲 | 第一卷大纲 | … | ＋新建；切走前先 flush 当前输入。
+  Widget _outlineBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final list = widget.work.outlineList();
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+          border: Border(
+              bottom: BorderSide(color: theme.colorScheme.outlineVariant))),
+      child: Row(children: [
+        Icon(Icons.account_tree_outlined, size: 15,
+            color: theme.colorScheme.primary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: [
+              for (final e in list)
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: ChoiceChip(
+                    label: Text(widget.work.outlineName(e.id),
+                        style: const TextStyle(fontSize: 11)),
+                    selected: e.id == _outlineId,
+                    onSelected: (_) => _switchOutline(e.id),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        IconButton(
+          onPressed: _newOutlineDialog,
+          icon: const Icon(Icons.add, size: 16),
+          tooltip: '新建大纲（空白 / 复制当前 / AI 生成）',
+        ),
+        PopupMenuButton<String>(
+          tooltip: '大纲管理',
+          icon: const Icon(Icons.more_horiz, size: 16),
+          onSelected: (v) {
+            if (v == 'rename') _renameOutlineDialog();
+            if (v == 'meta') _outlineMetaDialog();
+            if (v == 'delete') _deleteOutlineConfirm();
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'rename', child: Text('重命名当前大纲')),
+            PopupMenuItem(value: 'meta', child: Text('覆盖章节 / 状态')),
+            PopupMenuItem(value: 'delete', child: Text('删除当前大纲')),
+          ],
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _switchOutline(String id) async {
+    if (id == _outlineId) return;
+    // 切走前先落盘（有 AI 冲突时按既有三态守卫处理）
+    if (!(await flushOrWarn(context))) return;
+    await widget.store.setCurrentOutline(widget.work, id);
+    widget.onChanged(); // WbPageRouter 用 ValueKey(outlineId) 重建本页
+  }
+
+  Future<void> _newOutlineDialog() async {
+    final nameC = TextEditingController(text: '第 ${widget.work.outlineList().length + 1} 卷大纲');
+    final startC = TextEditingController();
+    final endC = TextEditingController();
+    var mode = '空白';
+    try {
+      final v = await showDialog<Map<String, dynamic>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('新建大纲', style: TextStyle(fontSize: 15)),
+          content: SizedBox(
+            width: 420,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(contextMenuBuilder: ChineseTextMenu.builder(),
+                  controller: nameC,
+                  decoration: const InputDecoration(labelText: '大纲名称（必填）')),
+              Row(children: [
+                Expanded(child: TextField(contextMenuBuilder: ChineseTextMenu.builder(),
+                    controller: startC,
+                    decoration: const InputDecoration(labelText: '起始章（可空）'))),
+                const SizedBox(width: 8),
+                Expanded(child: TextField(contextMenuBuilder: ChineseTextMenu.builder(),
+                    controller: endC,
+                    decoration: const InputDecoration(labelText: '结束章（可空）'))),
+              ]),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: mode,
+                decoration: const InputDecoration(labelText: '创建方式'),
+                items: const [
+                  DropdownMenuItem(value: '空白', child: Text('空白')),
+                  DropdownMenuItem(value: '复制当前', child: Text('复制当前大纲')),
+                  DropdownMenuItem(value: 'AI 生成', child: Text('AI 按想法生成（复用长文本通道）')),
+                ],
+                onChanged: (v) => setLocal(() => mode = v ?? '空白'),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, <String, dynamic>{
+                      'name': nameC.text.trim(),
+                      'start': int.tryParse(startC.text.trim()) ?? 0,
+                      'end': int.tryParse(endC.text.trim()) ?? 0,
+                      'mode': mode,
+                    }),
+                child: const Text('创建')),
+          ],
+        )),
+      );
+      if (v == null || !mounted) return;
+      final name = (v['name'] ?? '').toString();
+      if (name.isEmpty) {
+        _snack('大纲名称不能为空');
+        return;
+      }
+      if (!(await flushOrWarn(context))) return;
+      final id = await widget.store.createOutline(widget.work,
+          name: name,
+          fromId: v['mode'] == '复制当前' ? _outlineId : '',
+          start: v['start'] as int,
+          end: v['end'] as int);
+      widget.onChanged();
+      if (v['mode'] == 'AI 生成') {
+        // 复用长文本通道：打开 AI 面板并让它针对这本新大纲生成
+        _snack('已创建《$name》并设为当前，可点右上 AI 把想法交给它生成正文');
+      } else {
+        _snack('已创建大纲《$name》');
+      }
+      if (id.isEmpty) _snack('创建失败，请重试');
+    } finally {
+      nameC.dispose();
+      startC.dispose();
+      endC.dispose();
+    }
+  }
+
+  Future<void> _renameOutlineDialog() async {
+    final c = TextEditingController(text: _outlineName);
+    try {
+      final v = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('重命名大纲', style: TextStyle(fontSize: 15)),
+          content: TextField(contextMenuBuilder: ChineseTextMenu.builder(),
+              controller: c, decoration: const InputDecoration(labelText: '大纲名称')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('确定')),
+          ],
+        ),
+      );
+      if (v == null || v.isEmpty || !mounted) return;
+      await widget.store.updateOutlineMeta(widget.work, _outlineId, name: v);
+      widget.onChanged();
+      _snack('已重命名为《$v》');
+    } finally {
+      c.dispose();
+    }
+  }
+
+  Future<void> _outlineMetaDialog() async {
+    final o = _outline;
+    final startC = TextEditingController(text: (o.data['起始章'] ?? '').toString());
+    final endC = TextEditingController(text: (o.data['结束章'] ?? '').toString());
+    var status = (o.data['状态'] ?? '进行中').toString();
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
+          title: Text('《$_outlineName》设置', style: const TextStyle(fontSize: 15)),
+          content: SizedBox(width: 400, child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('覆盖章节用于「按章自动选用哪本大纲」；写作时章节手动绑定优先。',
+                style: TextStyle(fontSize: 11)),
+            Row(children: [
+              Expanded(child: TextField(contextMenuBuilder: ChineseTextMenu.builder(),
+                  controller: startC, decoration: const InputDecoration(labelText: '起始章'))),
+              const SizedBox(width: 8),
+              Expanded(child: TextField(contextMenuBuilder: ChineseTextMenu.builder(),
+                  controller: endC, decoration: const InputDecoration(labelText: '结束章'))),
+            ]),
+            DropdownButtonFormField<String>(
+              initialValue: status,
+              decoration: const InputDecoration(labelText: '状态'),
+              items: const [
+                DropdownMenuItem(value: '进行中', child: Text('进行中')),
+                DropdownMenuItem(value: '已完成', child: Text('已完成')),
+                DropdownMenuItem(value: '废弃', child: Text('废弃')),
+              ],
+              onChanged: (v) => setLocal(() => status = v ?? '进行中'),
+            ),
+          ])),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+          ],
+        )),
+      );
+      if (ok != true || !mounted) return;
+      await widget.store.updateOutlineMeta(widget.work, _outlineId,
+          start: int.tryParse(startC.text.trim()) ?? 0,
+          end: int.tryParse(endC.text.trim()) ?? 0,
+          status: status);
+      widget.onChanged();
+      _snack('已保存大纲设置');
+    } finally {
+      startC.dispose();
+      endC.dispose();
+    }
+  }
+
+  Future<void> _deleteOutlineConfirm() async {
+    if (widget.work.outlineList().length <= 1) {
+      _snack('至少要保留一本大纲');
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除这本大纲？', style: TextStyle(fontSize: 15)),
+        content: Text('将删除《$_outlineName》。若章节/节点绑定了这本大纲，将解除绑定（节点不会丢失）。'
+            '删除可在变更历史里撤销。', style: const TextStyle(fontSize: 12)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认删除')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final done = await widget.store.deleteOutline(widget.work, _outlineId);
+    widget.onChanged();
+    _snack(done ? '已删除大纲，可到变更历史撤销' : '至少要保留一本大纲');
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    final m = ScaffoldMessenger.maybeOf(context);
+    m?.showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final o = widget.work.singleton('outline');
+    final o = _outline;
     return Column(children: [
       WbPageHeader(
         work: widget.work,
@@ -1026,6 +1475,7 @@ class _WbOutlinePageState extends State<WbOutlinePage> {
         onNeedProvider: widget.onNeedProvider,
         ui: widget.ui,
       ),
+      _outlineBar(context),
       Padding(
         padding: const EdgeInsets.fromLTRB(18, 10, 12, 4),
         child: Row(children: [
@@ -1458,6 +1908,44 @@ class _WbCard extends StatelessWidget {
     required this.ui,
   });
 
+  /// 关系摘要由 relations 实时计算（人物卡 data 不存关系，单一数据源）。
+  Widget _relationSummary(ThemeData theme, BuildContext context) {
+    final rels = relationsOf(work.relations, entity.id);
+    String side(String id) => (work.entities[id]?.title ?? '').toString();
+    final text = rels.isEmpty
+        ? '还没有关系'
+        : rels
+            .take(6)
+            .map((r) =>
+                '${r.label.isEmpty ? r.type : r.label}：${side(otherSide(r, entity.id))}')
+            .join('　');
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(8)),
+      child: Row(children: [
+        Icon(Icons.hub_outlined, size: 14, color: theme.colorScheme.primary),
+        const SizedBox(width: 6),
+        Expanded(
+            child: Text(text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11))),
+        TextButton.icon(
+          onPressed: () => RelationGraphDialog.show(context,
+              store: store,
+              work: work,
+              focusId: entity.id,
+              onChanged: onChanged),
+          icon: const Icon(Icons.open_in_new, size: 13),
+          label: const Text('关系视图', style: TextStyle(fontSize: 11)),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1494,6 +1982,10 @@ class _WbCard extends StatelessWidget {
                       ]),
                     ),
                   ),
+                if (entity.kind == 'character') ...[
+                  const SizedBox(height: 8),
+                  _relationSummary(theme, context),
+                ],
                 const SizedBox(height: 6),
                 Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                   TextButton.icon(
@@ -1514,11 +2006,28 @@ class _WbCard extends StatelessWidget {
                   ),
                   TextButton.icon(
                     onPressed: () async {
+                      // 删除人物 + 清理相关关系用同一个 batchId，变更历史里「撤销这一批」一次还原
+                      final hasRel = entity.kind == 'character' &&
+                          work.relations.any((r) =>
+                              r.fromId == entity.id || r.toId == entity.id);
+                      final batch = hasRel
+                          ? 'char_del_${DateTime.now().microsecondsSinceEpoch}'
+                          : null;
                       await store.applyEntityChange(work,
                           scope: entity.kind,
                           entityId: entity.id,
                           after: null,
+                          batchId: batch,
                           summary: '删除${kWbKindNames[entity.kind]}·${entity.title}');
+                      if (batch != null) {
+                        await store.applyRelationChange(
+                            work,
+                            '删除人物「${entity.title}」时清理相关关系',
+                            (all) => all.removeWhere((r) =>
+                                r.fromId == entity.id ||
+                                r.toId == entity.id),
+                            batchId: batch);
+                      }
                       onChanged();
                     },
                     icon: const Icon(Icons.delete_outline, size: 14, color: Colors.red),

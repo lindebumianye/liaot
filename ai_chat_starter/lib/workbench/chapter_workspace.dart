@@ -12,6 +12,7 @@ import 'error_text.dart';
 import 'longform.dart';
 import 'longform_models.dart';
 import 'outline_sync_ui.dart';
+import 'library_store.dart';
 import 'step_progress.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'usage_ledger.dart';
@@ -65,6 +66,8 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
   int _liveWords = 0; // 生成中的实时累计字数（折叠条显示，不依赖编辑框）
   bool _externalChange = false; // AI / 其它页在编辑期间改过本章
   bool _syncing = false; // 程序改输入框时屏蔽监听
+  bool _selfWrite = false; // 本页自己落盘时不让 store 通知误判为外部修改
+  String _bodySig = ''; // 当前章节正文指纹：只有正文真的变了才刷新/报冲突
   double _listWidth = 210; // 章节目录宽度，可拖拽并记忆
 
   /// 本章有效目标字数：指令里写了「N 字」优先，否则用作品设置。
@@ -85,7 +88,8 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
     super.initState();
     _bodyC.addListener(() {
       if (!mounted || _syncing) return;
-      final d = _dirty || _bodyC.text != _loaded;
+      // 只和「上次加载/保存的正文」比：敲字再撤销回原文算未修改，不会误留「未保存」
+      final d = _bodyC.text != _loaded;
       if (d != _dirty) setState(() => _dirty = d);
       _undo.onChanged(_bodyC.text);
     });
@@ -153,6 +157,15 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
     super.dispose();
   }
 
+  /// 本章正文指纹：写盘每次换新文件名；还没落过盘的实体按「正文」文本算。
+  static String _sigOf(WbEntity? e) {
+    if (e == null) return '';
+    final f = (e.data['正文文件'] ?? '').toString();
+    if (f.isNotEmpty) return 'f:$f';
+    final t = (e.data['正文'] ?? '').toString();
+    return 't:${t.length}:${t.hashCode}';
+  }
+
   Future<void> _loadBody() async {
     final e = _current;
     if (e == null) return;
@@ -164,17 +177,27 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
     _undo.reset(text);
     _syncing = false;
     _dirty = false;
+    _externalChange = false;
+    _bodySig = _sigOf(e);
     setState(() {});
   }
 
   /// Store 一有写入就刷新：AI 面板改完内容，不用切走再切回。
-  /// 正在手动编辑 / 正在生成时不覆盖，只标冲突条。
+  /// 只有「本章正文真的变了」才处理：
+  /// - 用量记录 / 别的实体 / 别的作品 / 本页自己落盘都不该触发刷新或冲突条；
+  /// - 正在生成时由生成流程自己同步结果，绝不标「AI 改了你正在编辑的内容」。
   void _onStoreChanged() {
-    if (!mounted) return;
-    if (_dirty || _busy) {
+    if (!mounted || _selfWrite) return;
+    final sig = _sigOf(_current);
+    if (sig == _bodySig) return;
+    if (_busy) return;
+    if (_dirty) {
+      // 真正有外部新正文 + 本地有未保存修改：只标冲突条，绝不静默覆盖
+      _bodySig = sig;
       if (!_externalChange) setState(() => _externalChange = true);
       return;
     }
+    _bodySig = sig;
     _loadBody();
   }
 
@@ -191,6 +214,7 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
     setState(() {
       _dirty = false;
       _externalChange = false;
+      _bodySig = _sigOf(_current);
     });
   }
 
@@ -243,14 +267,20 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
   Future<void> _saveBody() async {
     final e = _current;
     if (e == null) return;
-    await widget.store.writeChapterBody(widget.work, e, _bodyC.text,
-        summary: '手动编辑章节正文');
+    _selfWrite = true;
+    try {
+      await widget.store.writeChapterBody(widget.work, e, _bodyC.text,
+          summary: '手动编辑章节正文');
+    } finally {
+      _selfWrite = false;
+    }
     if (!mounted) return;
     _loaded = _bodyC.text;
     setState(() {
       _dirty = false;
       _externalChange = false;
       _saveHint = '已保存';
+      _bodySig = _sigOf(_current);
     });
     widget.onChanged();
   }
@@ -315,6 +345,7 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
         bodies: bodies,
         contextWindowTokens: widget.work.contextWindowTokens,
         chapterWordTarget: widget.work.chapterWordTarget,
+        libraryHits: await _libraryHits(instruction),
       );
       _runner.detail('写作包已就绪（${built.packet.enabled.length} 节）');
       _runner.next();
@@ -393,6 +424,7 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
         bodies: bodies,
         contextWindowTokens: widget.work.contextWindowTokens,
         chapterWordTarget: _effectiveTarget,
+        libraryHits: await _libraryHits(_instruction),
       );
       _runner.detail(res.log.isNotEmpty ? res.log.first : '');
       _runner.next(detail: res.log.length > 1 ? res.log.last : '');
@@ -407,17 +439,39 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
     }
   }
 
+  /// 章节生成统一调用：沿用本作品保存的生成设置（温度等），并固定关闭思考。
+  /// qwen3.5-9b 等 thinking 模型开着思考时会把 max_tokens 全花在推理上：
+  /// 分节只写一半、补写直接 0 字，于是永远补不到目标字数；状态卡也要多等几分钟。
+  /// 客户端对不认 `reasoning_effort` 的网关会自动降级重试，不会因此报错。
   Future<String> _ai(String prompt, {GenerationSettings? settings}) async {
     final scoped = await widget.store.activeProviderConfig(scope: 'chapter_generate');
-    return WbAiService.complete(
+    final savedMap = widget.work.settingsByScope['chapter_generate'] ??
+        widget.work.settingsByScope['chapter'];
+    final saved = savedMap == null
+        ? GenerationSettings.empty
+        : GenerationSettings.fromJson(Map<String, dynamic>.from(savedMap));
+    final s = settings ??
+        GenerationSettings(maxTokens: _packet?.outputBudgetTokens ?? 6000);
+    final merged = GenerationSettings(
+      temperature: s.temperature ?? saved.temperature,
+      topP: s.topP ?? saved.topP,
+      maxTokens: s.maxTokens ?? saved.maxTokens,
+      presencePenalty: s.presencePenalty ?? saved.presencePenalty,
+      frequencyPenalty: s.frequencyPenalty ?? saved.frequencyPenalty,
+      seed: s.seed ?? saved.seed,
+      includeUsage: s.includeUsage || saved.includeUsage,
+      disableThinking: true,
+    );
+    final includeUsage = merged.includeUsage || await widget.store.includeUsage();
+    final out = await WbAiService.complete(
       prompt,
       token: _token,
       config: scoped,
       onStage: (t) {
         if (mounted && _runner.currentIndex >= 0) _runner.detail(t);
       },
-      settings: settings ?? GenerationSettings(maxTokens: _packet?.outputBudgetTokens ?? 6000),
-      includeUsage: await widget.store.includeUsage(),
+      settings: merged,
+      includeUsage: includeUsage,
       onMetrics: (m, result, error, c) => UsageLedger.log(
         store: widget.store,
         work: widget.work,
@@ -429,6 +483,21 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
         error: error,
       ),
     );
+    if (out.trim().isEmpty && _token?.isCancelled != true) {
+      throw LlmException(
+          '模型没有返回正文（可能把输出额度都用在了思考上）。请重试；若仍为空，换一个非思考模型或在 AI 助手生成设置里勾选「尝试关闭模型思考」后再试');
+    }
+    return out;
+  }
+
+  /// 单次输出上限不超过上下文窗口留给输出的空间，避免「写 8000 字」这类目标把
+  /// max_tokens 撑爆窗口被服务端拒绝。
+  int _capOut(int want, String prompt) {
+    final win = widget.work.contextWindowTokens;
+    if (win <= 0) return want;
+    final room = win - (prompt.length / 1.6).ceil() - 300;
+    if (room < 512) return 512;
+    return want > room ? room : want;
   }
 
   /// 本章指令：可写「写 3000 字」「侧重某某冲突」等，生成与写作包提炼都会带上。
@@ -472,6 +541,146 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
 
   /// 后 4 步：多步生成（慢可以，设定不能乱）。
   /// 目标字数真正落地：写进硬约束 → 按节拍分摊 → 每节校验补写 → 合并总校验 → 未达标询问。
+  /// 资料库片段：作品开启引用时，按「本章指令 + 当前章节点」本地检索，不联网。
+  Future<List<LibraryHit>> _libraryHits(String instruction) async {
+    final w = widget.work;
+    if (!w.libraryEnabled || w.libraryIds.isEmpty) return <LibraryHit>[];
+    try {
+      final lib = LibraryStore();
+      await lib.init();
+      final order = _selected + 1;
+      final q = StringBuffer()..write(instruction);
+      for (final n in w.outlineNodes) {
+        if (n.covers(order) && (n.outlineId.isEmpty ||
+            n.outlineId == w.outlineForChapter(order, chapter: _current).id)) {
+          q.write(' ${n.title} ${n.body}');
+        }
+      }
+      return await lib.search(q.toString(), w.libraryIds,
+          maxBlocks: 6, maxChars: 2500);
+    } catch (_) {
+      return <LibraryHit>[];
+    }
+  }
+
+  /// 章节落盘之后的串行流程：T5 联动 → 状态卡伏笔确认。
+  /// 两者都会弹 Dialog，必须一个 await 完再弹下一个；失败也不影响已落盘正文。
+  Future<void> _afterGenerateFlow(String cardText, String body) async {
+    try {
+      await OutlineSyncUi.proposeAndConfirm(
+        context,
+        store: widget.store,
+        work: widget.work,
+        beforeText: '',
+        afterText: body,
+        label: '章节正文',
+        onChanged: widget.onChanged,
+      );
+    } catch (_) {
+      // 联动失败不阻塞后面伏笔确认
+    }
+    if (!mounted || cardText.trim().isEmpty) return;
+    await _confirmForeshadowFromCard(cardText);
+  }
+
+  /// 状态卡文本里提到的伏笔变动：弹勾选确认框，确认后一次批量写入（带 batchId）。
+  Future<void> _confirmForeshadowFromCard(String cardText) async {
+    if (cardText.trim().isEmpty || !mounted) return;
+    final order = _selected + 1;
+    final added = <String>[];
+    final resolved = <String>[];
+    for (final raw in cardText.split(RegExp(r'\n|[；;]'))) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final isAdd = line.contains('新增伏笔') || line.contains('新伏笔') || line.contains('埋下');
+      final isDone = line.contains('回收') || line.contains('已回收');
+      if (!isAdd && !isDone) continue;
+      var title = line
+          .replaceAll(RegExp(r'^[-·•\d.、\s]*'), '')
+          .replaceAll(RegExp(r'^(新增伏笔|新伏笔|埋下|已回收|回收)[:：]?\s*'), '')
+          .replaceAll(RegExp(r'^(新增伏笔|新伏笔|埋下|已回收|回收)[:：]?\s*'), '')
+          .split(RegExp(r'[:：（(，,。]'))
+          .first
+          .trim();
+      if (title.length > 24) title = title.substring(0, 24);
+      if (title.isEmpty) continue;
+      if (isAdd) added.add(title);
+      if (isDone) resolved.add(title);
+    }
+    // 去重；回收项只匹配现有未回收伏笔
+    final addSet = <String>{...added};
+    final resSet = <String>{...resolved};
+    final candidates = <Map<String, dynamic>>[];
+    for (final t in addSet) {
+      if (widget.work.foreshadows.any((f) => f.title == t)) continue;
+      candidates.add(<String, dynamic>{'kind': '新增', 'title': t, 'on': true});
+    }
+    for (final f in widget.work.foreshadows) {
+      if (f.status == '已回收' || f.status == '已废弃') continue;
+      if (!resSet.any((t) => t == f.title || f.title.contains(t) || t.contains(f.title))) continue;
+      candidates.add(<String, dynamic>{
+        'kind': '回收',
+        'title': f.title,
+        'id': f.id,
+        'on': true,
+      });
+    }
+    if (candidates.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) => AlertDialog(
+        title: const Text('状态卡提到的伏笔变动', style: TextStyle(fontSize: 15)),
+        content: SizedBox(
+          width: 460,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('章节正文已保存。下面是从状态卡里读出的伏笔变动，'
+                '勾选后才会写入，可在变更历史里整批撤销。',
+                style: TextStyle(fontSize: 11.5)),
+            const SizedBox(height: 8),
+            ...candidates.map((c) => CheckboxListTile(
+                  dense: true,
+                  value: c['on'] as bool,
+                  onChanged: (v) => setLocal(() => c['on'] = v ?? false),
+                  title: Text('${c['kind']}：${c['title']}',
+                      style: const TextStyle(fontSize: 11.5)),
+                )),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('不写入')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('写入所选')),
+        ],
+      )),
+    );
+    if (ok != true) return;
+    final picked = candidates.where((c) => c['on'] == true).toList();
+    if (picked.isEmpty) return;
+    final list = <Foreshadow>[];
+    final map = <String, String>{};
+    for (final c in picked) {
+      if (c['kind'] == '新增') {
+        list.add(Foreshadow(
+            id: 'fs_${DateTime.now().microsecondsSinceEpoch}_${list.length}',
+            title: c['title'] as String,
+            plantedChapter: chapterLabel(order)));
+      } else {
+        map[c['id'] as String] = chapterLabel(order);
+      }
+    }
+    await widget.store.applyForeshadowBatch(widget.work,
+        added: list,
+        resolved: map,
+        summary: '章节生成后确认 ${picked.length} 项伏笔变动');
+    widget.onChanged();
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+          content: Text('已写入 ${picked.length} 项伏笔变动，可在变更历史整批撤销')));
+    }
+  }
+
   Future<void> _generate() async {
     if (_busy) return;
     if (_current == null) {
@@ -512,9 +721,13 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
       }
       _runner.next(); // 第 5 步 细纲
       final beatPrompt = '${packet.toPrompt()}\n\n'
-          '【附加任务】请先把本章展开成 3-5 个「场景/节拍」列表，每个节拍一句话说明发生了什么、出场人物、'
-          '需要遵守的设定约束。只输出编号列表，不要写正文。';
-      var beats = (await _ai(beatPrompt)).trim();
+          '【附加任务】请先把本章展开成 3-5 个「场景/节拍」列表，每个节拍只用一句话（30 字以内）'
+          '说明发生了什么、出场人物、需要遵守的设定约束。只输出编号列表，不要写正文、不要展开描写、不要写小结。';
+      // 节拍只是大纲式清单：给 800 token 上限足够，防止模型借机把整章正文写在这里（曾出现
+      // 一次节拍请求吐 5000+ token、白等两分钟的情况）；截断也仍能按行取出前 5 条。
+      var beats = (await _ai(beatPrompt,
+              settings: GenerationSettings(maxTokens: _capOut(800, beatPrompt))))
+          .trim();
       if (token.isCancelled) throw '已停止';
       final beatLines = beats
           .split('\n')
@@ -539,7 +752,8 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
             '已写内容结尾（用于衔接，不要重复）：${parts.isEmpty ? '（本章开头）' : tail(parts.last, 300)}\n'
             '本节写约 $per 字，不得少于 $perFloor 字；只写这一节拍的正文，不要写标题、不要写小结。';
         var part = (await _ai(p,
-                settings: GenerationSettings(maxTokens: (per * 1.6).ceil() + 600)))
+                settings: GenerationSettings(
+                    maxTokens: _capOut((per * 1.6).ceil() + 600, p))))
             .trim();
         if (token.isCancelled) throw '已停止';
         // 补写轮：只追加、不重复，最多 2 轮；过程始终可取消
@@ -549,12 +763,12 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
           if (token.isCancelled) throw '已停止';
           final have = WordCount.words(part);
           _runner.detail('第 ${i + 1}/$n 节 · 已写 $have/$per 字 · 补写第 $round 轮');
-          final more = (await _ai(
-                  '${packet.toPrompt()}\n\n【附加任务】下面是一节正文，目前 $have 字，'
-                  '需补足到约 $per 字。请接着结尾继续写同一步情节，补足约 ${per - have} 字，'
-                  '不要重复已写内容、不要写标题、不要总结。\n\n【这一节已写内容】\n${tail(part, 1200)}',
+          final p2 = '${packet.toPrompt()}\n\n【附加任务】下面是一节正文，目前 $have 字，'
+              '需补足到约 $per 字。请接着结尾继续写同一步情节，补足约 ${per - have} 字，'
+              '不要重复已写内容、不要写标题、不要总结。\n\n【这一节已写内容】\n${tail(part, 1200)}';
+          final more = (await _ai(p2,
                   settings: GenerationSettings(
-                      maxTokens: ((per - have) * 1.6).ceil() + 600)))
+                      maxTokens: _capOut(((per - have) * 1.6).ceil() + 600, p2))))
               .trim();
           if (token.isCancelled) throw '已停止';
           if (more.isEmpty) break;
@@ -578,13 +792,13 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
       while (total < minOk) {
         if (token.isCancelled) throw '已停止';
         _runner.detail('全章 $total/$target 字未达标 · 整体补写第 ${asks + 1} 轮…');
-        final more = (await _ai(
-                '${packet.toPrompt()}\n\n【附加任务】本章正文目前 $total 字，目标 $target 字。'
-                '请接着下面结尾继续写后续情节，补足约 ${target - total} 字，'
-                '不要重复已写内容、不要写标题、不要总结，只输出续写的正文。\n\n'
-                '【已写正文结尾】\n${tail(body, 1500)}',
+        final p3 = '${packet.toPrompt()}\n\n【附加任务】本章正文目前 $total 字，目标 $target 字。'
+            '请接着下面结尾继续写后续情节，补足约 ${target - total} 字，'
+            '不要重复已写内容、不要写标题、不要总结，只输出续写的正文。\n\n'
+            '【已写正文结尾】\n${tail(body, 1500)}';
+        final more = (await _ai(p3,
                 settings: GenerationSettings(
-                    maxTokens: ((target - total) * 1.6).ceil() + 800)))
+                    maxTokens: _capOut(((target - total) * 1.6).ceil() + 800, p3))))
             .trim();
         if (token.isCancelled) throw '已停止';
         if (more.isNotEmpty) {
@@ -625,31 +839,18 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
           ' · 本地规则发现 ${issues.length} 条提醒');
 
       _runner.next(); // 第 8 步 落盘
-      _runner.detail('正在生成章末状态快照（缓存复用）…');
-      // 状态卡是增强项：网络/网关异常时仍要保住补写多轮才拿到的整章正文。
-      // 取消例外照旧上抛，绝不落盘。
-      String cardText = '';
-      try {
-        cardText = (await _ai('请为下面这一章生成「章末状态快照」，约 300-600 字，'
-              '分点列出：当前时间/地点/视角人物、本章出场人物及其状态变化（存活/伤势/能力/关系）、'
-              '本章发生的事件、世界状态变化、新增或已回收的伏笔、下一章必须接续的约束。'
-              '只依据给出的正文与写作包，不要编造。\n\n${packet.toPrompt()}\n\n【本章正文】\n$body'))
-            .trim();
-      } catch (_) {
-        if (token.isCancelled) rethrow;
-        _runner.detail('状态卡生成失败（不影响正文）：已跳过，稍后可重新生成');
-      }
-      // 取消异常直接往上抛，绝不能在「已停止，未改动任何内容」之后还落盘
       if (token.isCancelled) throw '已停止';
-      await widget.store.writeChapterBody(widget.work, _current!, body,
-          summary: 'AI 生成第 ${_selected + 1} 章（多步生成，$total/$target 字）',
-          source: 'ai');
-      await widget.store.savePacketRecord(widget.work, packet);
-      await widget.store.rebuildStateCard(widget.work, _current!, body,
-          aiText: cardText.isEmpty
-              ? null
-              : '$cardText'
-                  '${issues.isEmpty ? '' : '\n\n本地校验提醒：${issues.map((e) => e.message).join('；')}'}');
+      // 先把整章正文落盘：以前先花两分钟生成状态卡再落盘，用户等不及点「停止生成」
+      // 会把已经写好的整章正文一起丢掉（界面还提示未改动任何内容）。
+      _runner.detail('正在保存本章正文…');
+      _selfWrite = true;
+      try {
+        await widget.store.writeChapterBody(widget.work, _current!, body,
+            summary: 'AI 生成第 ${_selected + 1} 章（多步生成，$total/$target 字）',
+            source: 'ai');
+      } finally {
+        _selfWrite = false;
+      }
       _syncing = true;
       _loaded = body;
       _bodyC.text = body;
@@ -657,25 +858,57 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
       _syncing = false;
       _dirty = false;
       _externalChange = false;
-      _runner.detail('已落盘并生成状态卡，写作包已留档');
+      _bodySig = _sigOf(_current);
+      if (mounted) setState(() => _view = 0);
+      try {
+        await widget.store.savePacketRecord(widget.work, packet);
+      } catch (_) {
+        // 写作包留档失败不影响已落盘正文
+      }
+      // 状态卡是增强项：正文已经安全落盘，这里失败或被「停止生成」都不影响正文
+      _runner.detail('正文已保存（$total 字）；正在生成章末状态快照…');
+      var cardText = '';
+      var cardSkipped = false;
+      try {
+        cardText = (await _ai('请为下面这一章生成「章末状态快照」，约 300-600 字，'
+              '分点列出：当前时间/地点/视角人物、本章出场人物及其状态变化（存活/伤势/能力/关系）、'
+              '本章发生的事件、世界状态变化、新增或已回收的伏笔、下一章必须接续的约束。'
+              '只依据给出的正文与写作包，不要编造。\n\n${packet.toPrompt()}\n\n【本章正文】\n$body',
+              settings: const GenerationSettings(maxTokens: 1600)))
+            .trim();
+      } catch (_) {
+        cardSkipped = true;
+        _runner.detail(token.isCancelled
+            ? '状态卡已跳过（已停止），正文已保存'
+            : '状态卡生成失败（不影响正文）：已跳过，稍后可重新生成');
+      }
+      if (!cardSkipped && !token.isCancelled) {
+        try {
+          await widget.store.rebuildStateCard(widget.work, _current!, body,
+              aiText: cardText.isEmpty
+                  ? null
+                  : '$cardText'
+                      '${issues.isEmpty ? '' : '\n\n本地校验提醒：${issues.map((e) => e.message).join('；')}'}');
+        } catch (_) {
+          cardSkipped = true;
+          _runner.detail('状态卡保存失败（不影响正文）：已跳过');
+        }
+      }
+      _bodySig = _sigOf(_current);
+      _runner.detail(cardSkipped ? '正文与写作包已保存，状态卡已跳过' : '已落盘并生成状态卡，写作包已留档');
       _runner.finish();
       _genResult = '${reached ? '生成完成，已达标' : '生成完成，未达标（经确认接受）'}：'
           '共 $total 字 / 目标 $target 字'
           '${issues.isEmpty ? '，未发现设定冲突。' : '；${issues.length} 条提醒：\n' +
-              issues.map((e) => '· [${issueLevelName(e.level)}] ${e.message}').join('\n')}';
+              issues.map((e) => '· [${issueLevelName(e.level)}] ${e.message}').join('\n')}'
+          '${cardSkipped ? '\n状态卡未生成（不影响已保存的正文）。' : ''}';
       if (mounted) setState(() => _view = 0);
       _snack('${reached ? '生成完成，已达标' : '生成完成，未达标（已按你的选择处理）'}：'
-          '$total / $target 字，已写入本章正文');
-      // T5：章节正文里新出现的角色/设定同样走联动（异步、失败不影响已落盘正文）
-      unawaited(OutlineSyncUi.proposeAndConfirm(
-        context,
-        store: widget.store,
-        work: widget.work,
-        beforeText: '',
-        afterText: body,
-        label: '章节正文',
-        onChanged: widget.onChanged,
-      ));
+          '$total / $target 字，已写入本章正文${cardSkipped ? '（状态卡已跳过）' : ''}');
+      // 生成后两个确认框严格串行：先 T5 大纲联动（抽取+确认+写入），
+      // 再弹状态卡伏笔确认，避免两层 Dialog 互相盖住、也不共享 epoch/token。
+      // 用户主动按了停止：不再弹确认框打扰。
+      if (!token.isCancelled) unawaited(_afterGenerateFlow(cardText, body));
       widget.onChanged();
     } catch (e) {
       final fe = friendlyError(e);
@@ -736,7 +969,7 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
             const Icon(Icons.info_outline, size: 14),
             const SizedBox(width: 8),
             const Expanded(
-                child: Text('AI 已改动本章内容；你正在编辑，暂未覆盖本地输入。',
+                child: Text('AI 已改动本章正文；编辑框里还是你的内容，未覆盖你的输入。',
                     style: TextStyle(fontSize: 11))),
             TextButton(
               onPressed: _adoptAiVersion,
@@ -1021,11 +1254,10 @@ class _ChapterWorkspacePageState extends State<ChapterWorkspacePage> {
                   itemCount: _chapters.length,
                   itemBuilder: (_, i) {
                     final e = _chapters[i];
-                    // 当前选中章用编辑框实时值，其余用写盘快照；编辑中不再对不上
+                    // 当前选中章用编辑框实时值，其余用真实正文统计（不采信 AI 自报字数）
                     final words = i == _selected
                         ? WordCount.words(_bodyC.text)
-                        : (int.tryParse(e.field('字数')) ??
-                            WordCount.words(e.field('正文')));
+                        : e.chapterWords;
                     final target = _effectiveTarget;
                     final status = WordCount.status(words, target);
                     final unsaved = i == _selected && _dirty ? ' · 未保存' : '';
@@ -1585,9 +1817,14 @@ class _LongformDataDialogState extends State<LongformDataDialog> {
         TextButton.icon(
           onPressed: () async {
             if (w.outlineNodes.isEmpty) {
-              final text = (w.singleton('outline').data['大纲正文'] ?? '').toString();
+              final chosen = w.currentOutline();
+              final text = (chosen.data['大纲正文'] ?? '').toString();
               final before = WorkbenchStore.longformSnapshot(w);
-              w.outlineNodes.addAll(LongformMigration.splitOutline(text, workId: w.id));
+              final cut = LongformMigration.splitOutline(text, workId: w.id);
+              for (final n in cut) {
+                n.outlineId = chosen.id;
+              }
+              w.outlineNodes.addAll(cut);
               await widget.store.persistWorkWithChange(w, before, '从现有大纲切分节点');
               widget.onChanged();
               if (mounted) setState(() {});
@@ -1612,7 +1849,8 @@ class _LongformDataDialogState extends State<LongformDataDialog> {
                     margin: const EdgeInsets.only(bottom: 6),
                     child: ListTile(
                       dense: true,
-                      title: Text('${outlineKindName(n.kind)}｜${n.title}',
+                      title: Text('${outlineKindName(n.kind)}｜${n.title}'
+                          '${n.outlineId.isEmpty ? '' : ' · 《${w.outlineName(n.outlineId)}》'}',
                           style: const TextStyle(fontSize: 11.5)),
                       subtitle: Text(
                           '章 ${n.rangeStart}${n.rangeEnd > n.rangeStart ? '-${n.rangeEnd}' : ''} · ${n.status} · '
@@ -1664,7 +1902,8 @@ class _LongformDataDialogState extends State<LongformDataDialog> {
 
   Future<void> _editNode(OutlineNode? n) async {
     final node = n ?? OutlineNode(id: 'node_${DateTime.now().microsecondsSinceEpoch}',
-        order: widget.work.outlineNodes.length);
+        order: widget.work.outlineNodes.length,
+        outlineId: widget.work.currentOutline().id);
     final cTitle = TextEditingController(text: node.title);
     final cBody = TextEditingController(text: node.body);
     final cSum = TextEditingController(text: node.summary);

@@ -1,5 +1,6 @@
 import 'entities.dart';
 import 'longform_models.dart';
+import 'library_store.dart';
 
 /// 长篇上下文编排：定位 → 取大纲节点 → 本地检索 → 状态卡 → 写作包 → 预算裁剪。
 /// 这一步全部本地确定性完成，不调用模型：提炼不能把「读不完」的问题前置给 AI。
@@ -206,14 +207,21 @@ class ChapterPacketBuilder {
   }
 
   /// 全局骨架：只取节点标题与摘要，几万字大纲压成几千字目录。
-  static String globalSkeleton(WbWork w, {int limit = 3200}) {
-    if (w.outlineNodes.isEmpty) {
-      return _clip((w.singleton('outline').data['大纲正文'] ?? '').toString(), limit);
+  static String globalSkeleton(WbWork w,
+      {int limit = 3200, List<OutlineNode>? nodes, String? outlineId}) {
+    final src = nodes ??
+        (List<OutlineNode>.from(w.outlineNodes)
+          ..sort((a, c) => a.order.compareTo(c.order)));
+    if (src.isEmpty) {
+      final o = outlineId == null
+          ? w.singleton('outline')
+          : (w.outlineById(outlineId) ?? w.currentOutline());
+      return _clip((o.data['大纲正文'] ?? '').toString(), limit);
     }
     final b = StringBuffer();
-    final nodes = List<OutlineNode>.from(w.outlineNodes)
+    final list = List<OutlineNode>.from(src)
       ..sort((a, c) => a.order.compareTo(c.order));
-    for (final n in nodes) {
+    for (final n in list) {
       final indent = n.kind == 'volume'
           ? ''
           : n.kind == 'arc'
@@ -238,14 +246,29 @@ class ChapterPacketBuilder {
     List<String> extraIds = const <String>[],
     int contextWindowTokens = 0,
     int chapterWordTarget = 3500,
+    String? outlineId,
+    List<LibraryHit> libraryHits = const [],
   }) {
     final log = <String>[];
     final chapters = w.ofKind('chapter');
     final idx = LocalIndex.rebuild(w, bodies: bodies);
     log.add('本地索引已重建：${idx.size} 条文档（大纲节点/实体/状态卡/伏笔）');
 
-    // Step 1 定位本章对应的大纲节点
-    final nodes = List<OutlineNode>.from(w.outlineNodes)
+    // Step 1 按「章节手动绑定 > 覆盖章节命中 > 当前大纲 > 第一本」确定引用大纲
+    final chapter = (chapterOrder > 0 && chapterOrder <= chapters.length)
+        ? chapters[chapterOrder - 1]
+        : null;
+    final chosen = outlineId != null
+        ? (w.outlineById(outlineId) ?? w.currentOutline())
+        : w.outlineForChapter(chapterOrder, chapter: chapter);
+    final outId = chosen.id;
+    final outName = w.outlineName(outId);
+    log.add('引用大纲：《$outName》（id=$outId）'
+        '${chapter != null && (chapter.data['引用大纲'] ?? '').toString() == outId ? ' · 章节手动绑定' : ''}');
+
+    // 只从该大纲的节点（含未归属兼容节点）构建局部骨架，其它大纲完全不进 prompt
+    final nodes = List<OutlineNode>.from(w.outlineNodes
+            .where((n) => n.outlineId.isEmpty || n.outlineId == outId))
       ..sort((a, c) => a.order.compareTo(c.order));
     OutlineNode? current;
     for (final n in nodes) {
@@ -309,7 +332,8 @@ class ChapterPacketBuilder {
           refIds: refs ?? <String>[]));
     }
 
-    sec('skeleton', '全局骨架目录', 'skeleton', 'required', globalSkeleton(w), ['outline:skeleton']);
+    sec('skeleton', '《$outName》局部骨架', 'skeleton', 'required',
+        globalSkeleton(w, nodes: nodes, outlineId: outId), ['outline:$outId']);
     sec('constraints', '作品级硬约束', 'constraints', 'required', constraints.toPromptText());
 
     if (current != null) {
@@ -374,18 +398,45 @@ class ChapterPacketBuilder {
       sec('related', '本地检索到的相关设定 / 人物 / 事件', 'entity', 'related', b.toString(), relatedRefs);
     }
 
-    // 伏笔：该回收而未回收的必带
+    // 伏笔：只带与本章相关 / 临近 / 已超期 / 节点关联的 ≤8 条；
+    // 其余未回收伏笔只给 300 字标题清单（related，预算不足可裁）。
     final pendingForeshadows = w.foreshadows
         .where((f) => f.status == '已埋' || f.status == '待回收')
         .toList();
-    if (pendingForeshadows.isNotEmpty) {
+    final nodeFs = <String>{
+      if (current != null) ...current.foreshadowIds,
+      for (final n in nodes) if (n.covers(chapterOrder)) ...n.foreshadowIds,
+    };
+    final requiredFs = <Foreshadow>[];
+    for (final f in pendingForeshadows) {
+      if (nodeFs.contains(f.id)) requiredFs.add(f);
+    }
+    for (final f in pendingForeshadows) {
+      if (requiredFs.contains(f)) continue;
+      final up = expectUpperBound(f.expectRange);
+      final near = up != null && (up - chapterOrder).abs() <= 5;
+      final overdue = up != null && chapterOrder > up;
+      if (near || overdue) requiredFs.add(f);
+      if (requiredFs.length >= 8) break;
+    }
+    if (requiredFs.isNotEmpty) {
       final b = StringBuffer();
       final refs = <String>[];
-      for (final f in pendingForeshadows) {
+      for (final f in requiredFs.take(8)) {
         b.writeln('- ${f.title}｜埋于 ${f.plantedChapter}｜预计 ${f.expectRange}｜${f.status}｜${f.note}');
         refs.add('foreshadow:${f.id}');
       }
-      sec('foreshadow', '待回收伏笔清单（必须留意）', 'foreshadow', 'required', b.toString(), refs);
+      b.writeln('必须留意，不得遗忘或擅自提前回收。');
+      sec('foreshadow', '相关伏笔（本章需留意）', 'foreshadow', 'required',
+          b.toString(), refs);
+    }
+    final restFs = pendingForeshadows
+        .where((f) => !requiredFs.contains(f))
+        .map((f) => f.title)
+        .toList();
+    if (restFs.isNotEmpty) {
+      sec('foreshadow_titles', '其它未回收伏笔（仅标题）', 'foreshadow', 'related',
+          _clip(restFs.join('、'), 300));
     }
     if (w.glossary.isNotEmpty) {
       final b = StringBuffer();
@@ -394,6 +445,17 @@ class ChapterPacketBuilder {
             '${g.aliases.isEmpty ? '' : '｜别名：${g.aliases.join('、')}'}');
       }
       sec('glossary', '术语表（译名/等级/功法统一）', 'glossary', 'required', b.toString());
+    }
+
+    // 引用资料片段：最低优先级、related，预算不足先裁它（≤20% 输入预算 / ≤2500 字）
+    if (w.libraryEnabled && libraryHits.isNotEmpty) {
+      final text = renderLibraryHits(libraryHits, limitChars: 2500);
+      if (text.isNotEmpty) {
+        sec('library', '引用资料片段', 'library', 'related',
+            '$kLibraryPromptRule\n\n$text',
+            libraryHits.map((e) => e.refId).toList());
+        log.add('已带入 ${libraryHits.length} 段引用资料（related，预算不足可裁）');
+      }
     }
 
     // Step 3 前情：上一章状态卡 + 上章结尾片段
@@ -446,6 +508,8 @@ class ChapterPacketBuilder {
       hardConstraints: constraints.toPromptText(),
       inputBudgetTokens: inputBudget,
       outputBudgetTokens: outputBudget,
+      outlineId: outId,
+      outlineName: outName,
     );
     final headerCost = estimateTokens(packet.toPrompt(extraTask: '')) -
         sections.fold<int>(0, (n, s) => n + estimateTokens(s.text));

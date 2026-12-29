@@ -19,6 +19,7 @@ class OutlineSyncUi {
     String label = '大纲',
     bool scanAll = false,
     bool manual = false, // 手动按钮不受「自动提示」开关影响
+    String? outlineId,
     String sessionId = '',
     VoidCallback? onChanged,
   }) async {
@@ -56,6 +57,7 @@ class OutlineSyncUi {
         token: token,
         sessionId: sessionId.isEmpty ? null : sessionId,
         sourceLabel: label,
+        outlineId: outlineId,
         scanAll: scanAll,
         onStage: (t) => progress.value = '大纲联动：$t',
       );

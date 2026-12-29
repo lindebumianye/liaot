@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'entities.dart';
+import 'context_pack.dart';
+import 'library_store.dart';
 import 'workbench_store.dart';
 
 /// AI 写作通道：模型不返回整本正文覆盖，只返回按实体 id 的结构化操作。
@@ -56,10 +58,11 @@ class WbPatch {
       // 详情与大纲是每作品的单例实体，AI / 核验修复不得删除（删了等于清空基线）
       if (o.op == 'delete' &&
           (o.kind == 'detail' || o.kind == 'outline')) continue;
+      // 多大纲：允许任意已存在的 outline 实体 id（统一要求 id 非空），
+      // 但依旧不允许 AI 删除大纲（删大纲要走大纲页的 store.deleteOutline，可回退）。
       if (o.kind == 'outline' &&
-          o.id != null &&
-          o.id!.isNotEmpty &&
-          o.id != 'outline_main') continue;
+          (o.op == 'set' || o.op == 'update') &&
+          (o.id == null || o.id!.isEmpty)) continue;
       ops.add(o);
     }
     return ops;
@@ -231,11 +234,21 @@ Future<List<ChangeSet>> applyWbPatch(
 
     final existing = op.id == null ? null : work.entities[op.id];
     // 章节正文一律走 chapters/ 独立文件，绝不回流进 work.json / ChangeSet
+    final isChapterWrite = op.kind == 'chapter' &&
+        (op.op == 'set' || op.op == 'add' || op.op == 'update');
     final cleanData = Map<String, dynamic>.from(op.data);
-    final longBody = (op.kind == 'chapter' &&
-            (op.op == 'set' || op.op == 'add' || op.op == 'update'))
-        ? extractLongBodyFromData(cleanData)
-        : null;
+    String? longBody;
+    if (isChapterWrite) {
+      // 「正文」只要有这个键就拿走，不论长短：短正文若留在 data 里，readBody 会继续
+      // 优先读旧「正文文件」，AI 写的新短正文在编辑器里就「看不见」。
+      if (cleanData.containsKey('正文')) {
+        longBody = (cleanData.remove('正文') ?? '').toString();
+      } else {
+        longBody = extractLongBodyFromData(cleanData);
+      }
+      // 模型自报的「字数」不可信（常见百字正文写 2000），删掉后由本地按实际正文重算
+      cleanData.remove('字数');
+    }
     // id 只算一次：写入管线会校验 after['id'] == entityId，两次生成会静默丢掉 add
     final String entityId = (op.id != null && op.id!.isNotEmpty)
         ? op.id!
@@ -255,7 +268,19 @@ Future<List<ChangeSet>> applyWbPatch(
                 'updatedAt': DateTime.now().toIso8601String(),
               };
         if (op.op == 'set') {
-          base['data'] = Map<String, dynamic>.from(cleanData);
+          final replaced = Map<String, dynamic>.from(cleanData);
+          // 模型「重写」章节却只给了章节名/状态、没给正文时，保住原正文引用，
+          // 否则 set 的整体替换会把「正文文件」清掉，整章正文直接消失。
+          if (isChapterWrite &&
+              !op.data.containsKey('正文') &&
+              longBody == null &&
+              existing != null &&
+              existing.kind == 'chapter') {
+            for (final k in const ['正文文件', '字数', '摘要', '正文']) {
+              if (existing.data.containsKey(k)) replaced[k] = existing.data[k];
+            }
+          }
+          base['data'] = replaced;
         } else {
           final merged = Map<String, dynamic>.from(base['data'] as Map? ?? {});
           merged.addAll(cleanData);
@@ -279,6 +304,15 @@ Future<List<ChangeSet>> applyWbPatch(
         continue;
     }
 
+    // 章节没带新正文时，也按现有真实正文重算「字数」，顺手把模型自报的假字数改对
+    if (isChapterWrite && after != null) {
+      final d = Map<String, dynamic>.from(after['data'] as Map? ?? {});
+      if (longBody == null) {
+        d['字数'] = '${existing != null && existing.kind == 'chapter' ? existing.chapterWords : 0}';
+      }
+      after['data'] = d;
+    }
+
     final cs = await store.applyEntityChange(
       work,
       scope: op.kind,
@@ -289,11 +323,11 @@ Future<List<ChangeSet>> applyWbPatch(
       aiSessionId: sessionId,
     );
     if (cs != null) out.add(cs);
-    if (longBody != null && longBody.isNotEmpty) {
+    if (longBody != null) {
       final e = work.entities[entityId];
       if (e != null && e.kind == 'chapter') {
         await store.writeChapterBody(work, e, longBody,
-            summary: 'AI 写入章节正文（${longBody.length} 字符，已存独立文件）',
+            summary: 'AI 写入章节正文（${WordCount.words(longBody)} 字，已存独立文件）',
             source: 'ai');
       }
     }
@@ -355,12 +389,17 @@ String _clip(String s) {
   return one.length <= 120 ? one : '${one.substring(0, 120)}…';
 }
 
+/// 把分节正文截到 [max] 字（保留段落换行，与差异摘要用的 `_clip` 区分）。
+String _cap(String s, int max) => s.length <= max ? s : '${s.substring(0, max)}…';
+
 /// 发给模型的写作通道说明（按作用域裁剪）。
 String buildWritingPrompt({
   required WbWork work,
   required String scope,
   required String userInstruction,
   String? style,
+  String? outlineId,
+  List<LibraryHit> libraryHits = const [],
 }) {
   final buf = StringBuffer()
     ..writeln('你是这款 AI 写作辅助软件内的写作助手。使用者会针对当前作品的「${kWbKindNames[scope] ?? scope}」提出修改或创作要求。')
@@ -382,9 +421,34 @@ String buildWritingPrompt({
     ..writeln('')
     ..writeln('【当前作品】${work.title}｜作者：${work.author.isEmpty ? '未填' : work.author}｜简介：${work.intro.isEmpty ? '未填' : work.intro}｜预计全本字数：${work.targetWords.isEmpty ? '未填' : work.targetWords}｜大纲预计字数：${work.outlineTargetWords.isEmpty ? '未填' : work.outlineTargetWords}')
     ..writeln('【当前作用域 ${kWbKindNames[scope] ?? scope} 的现有内容】');
-  final list = scope == 'detail' || scope == 'outline'
-      ? [work.singleton(scope)]
-      : work.ofKind(scope);
+  final curOutlineId = (outlineId != null && work.outlineById(outlineId) != null)
+      ? outlineId
+      : work.currentOutline().id;
+  final list = scope == 'detail'
+      ? [work.singleton('detail')]
+      : scope == 'outline'
+          ? [work.outlineById(curOutlineId) ?? work.currentOutline()]
+          : work.ofKind(scope);
+  // 检索补充内容：正在改的这本大纲 / 正在看的实体本身。指令多半是「扩写一下」
+  // 这类通用话，不带这些内容进去检索会 0 命中，相关设定就一条都带不上。
+  final hintSrc = scope == 'detail'
+      ? work.intro
+      : (scope == 'outline'
+          ? (list.first.data['大纲正文'] ?? '').toString()
+          : list
+              .map((e) => '${e.title} ${e.data.entries.map((x) => '${x.key}:${x.value}').join(' ')}')
+              .join('\n'));
+  final queryHint =
+      hintSrc.length > 4000 ? hintSrc.substring(0, 4000) : hintSrc;
+  if (scope == 'outline') {
+    buf.writeln('正在改的大纲 id=$curOutlineId，名称《${work.outlineName(curOutlineId)}》；'
+        'ops 里涉及 outline 的 id 必须填这个值，不要写死 outline_main。');
+    final others = work.outlineList().where((e) => e.id != curOutlineId).toList();
+    if (others.isNotEmpty) {
+      buf.writeln('其它大纲仅作标题参考（不列正文、不要修改）：'
+          '${others.map((e) => work.outlineName(e.id)).join('、')}');
+    }
+  }
   if (list.isEmpty) {
     buf.writeln('（暂无内容）');
   } else {
@@ -395,16 +459,31 @@ String buildWritingPrompt({
   buf
     ..writeln('')
     ..writeln('【相关设定摘要，避免与全书冲突】');
-  for (final kind in kWbKinds) {
-    if (kind == scope || kind == 'chapter') continue;
-    final items = kind == 'detail' || kind == 'outline'
-        ? [work.singleton(kind)]
-        : work.ofKind(kind);
-    if (items.isEmpty) continue;
-    buf.writeln('${kWbKindNames[kind]}：');
-    for (final e in items.take(30)) {
-      buf.writeln('  - ${_clip(jsonEncode(e.data))}');
-    }
+  // M5：由统一编排器按检索得分 top-K + 预算裁剪替代「每类前 30 条无筛选」
+  final pack = ContextPackBuilder.build(
+    ContextRequest(
+      work: work,
+      scope: scope,
+      instruction: userInstruction,
+      queryHint: queryHint,
+      outlineId: curOutlineId,
+      includeLibrary: work.libraryEnabled && libraryHits.isNotEmpty,
+      inputBudgetTokens: 6000,
+    ),
+    libraryHits: libraryHits,
+    maxSettings: 12,
+    maxForeshadows: 8,
+  );
+  for (final sec in pack.sections) {
+    if (!sec.enabled) continue;
+    if (sec.kind == 'outline' && sec.title.contains('已有内容')) continue;
+    buf.writeln('── ${sec.title} [${tierName(sec.tier)}] ──');
+    buf.writeln(sec.kind == 'library'
+        ? _cap(sec.text, 1500)
+        : _cap(sec.text, 3000));
+  }
+  if (libraryHits.isNotEmpty && work.libraryEnabled) {
+    buf.writeln(kLibraryPromptRule);
   }
   buf
     ..writeln('')

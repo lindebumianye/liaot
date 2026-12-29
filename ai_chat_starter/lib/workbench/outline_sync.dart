@@ -513,10 +513,16 @@ class OutlineSyncEngine {
     required CancelToken token,
     String? sessionId,
     String sourceLabel = '大纲',
+    String? outlineId,
     bool scanAll = false,
     void Function(String stage)? onStage,
   }) async {
     final roster = rosterOf(work);
+    // 调用方（大纲页 / AI 面板）通常已把大纲名写进 sourceLabel，避免重复拼两遍
+    final name = outlineId == null ? '' : work.outlineName(outlineId);
+    final label = (name.isEmpty || sourceLabel.contains('《$name》'))
+        ? sourceLabel
+        : '$sourceLabel《$name》';
     final blocks = scanAll
         ? splitParagraphs(afterText)
         : changedBlocks(beforeText, afterText);
@@ -524,7 +530,7 @@ class OutlineSyncEngine {
     if (batches.isEmpty || batches.join().trim().length < 30) {
       return SyncPlan(
           workId: work.id,
-          sourceLabel: sourceLabel,
+          sourceLabel: label,
           changedText: '',
           batches: const [],
           items: const [],
@@ -547,7 +553,7 @@ class OutlineSyncEngine {
         candidates: candidateNames(batch, roster),
         batchIndex: i + 1,
         batchCount: batches.length,
-        sourceLabel: sourceLabel,
+        sourceLabel: label,
       );
       final metrics = StreamMetrics();
       var result = 'ok';
@@ -604,7 +610,7 @@ class OutlineSyncEngine {
         notes: notes);
     return SyncPlan(
       workId: work.id,
-      sourceLabel: sourceLabel,
+      sourceLabel: label,
       changedText: batches.join('\n'),
       batches: batches,
       items: items,
@@ -825,7 +831,7 @@ class OutlineSyncEngine {
 }
 
 /// 大纲全文来源：兼容单例「大纲正文」与 outlineNodes[].body（方案 §5.11）。
-String outlineSourceText(WbWork w) {
+String outlineSourceText(WbWork w, {String? outlineId}) {
   // migrateLongform 不清空「大纲正文」，已迁移作品里它与 outlineNodes[].body
   // 是同一份内容；段落级去重，避免 T4 全量扫描重复抽取、白烧 token。
   final seen = <String>{};
@@ -837,11 +843,22 @@ String outlineSourceText(WbWork w) {
       out.add(p);
     }
   }
-  add((w.singleton('outline').data['大纲正文'] ?? '').toString());
-  for (final n in w.outlineNodes) {
-    if (n.body.trim().isNotEmpty) {
-      add('【${n.title}】');
-      add(n.body);
+  if (outlineId != null) {
+    final o = w.outlineById(outlineId);
+    if (o != null) add((o.data['大纲正文'] ?? '').toString());
+    for (final n in w.outlineNodes) {
+      if (n.outlineId == outlineId && n.body.trim().isNotEmpty) {
+        add('【${n.title}】');
+        add(n.body);
+      }
+    }
+  } else {
+    add((w.singleton('outline').data['大纲正文'] ?? '').toString());
+    for (final n in w.outlineNodes) {
+      if (n.body.trim().isNotEmpty) {
+        add('【${n.title}】');
+        add(n.body);
+      }
     }
   }
   return out.join('\n\n');
